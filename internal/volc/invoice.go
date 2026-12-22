@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -25,15 +24,7 @@ const (
 // GetInvoice returns the invoice balance of an account. It never applies for an
 // invoice.
 func (client *Client) GetInvoice(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Invoice, error) {
-	query := url.Values{}
-	query.Set("Action", invoiceAction)
-	query.Set("Version", invoiceVersion)
-	raw, err := client.call(ctx, http.MethodGet, client.endpoint, query, nil, Credentials{
-		AccessKeyID:     accessKeyID,
-		SecretAccessKey: secretAccessKey,
-		Region:          invoiceRegion,
-		Service:         invoiceService,
-	})
+	raw, err := client.call(ctx, http.MethodGet, client.endpoint, invoiceQuery(invoiceAction, nil), nil, invoiceCredentials(accessKeyID, secretAccessKey))
 	if err != nil {
 		return nil, err
 	}

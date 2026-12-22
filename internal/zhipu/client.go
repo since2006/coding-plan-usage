@@ -28,11 +28,12 @@ const (
 var ErrNoSubscription = errors.New("未发现有效的智谱 GLM Coding Plan 订阅")
 
 type Client struct {
-	endpoint     *url.URL
-	planEndpoint *url.URL
-	httpClient   *http.Client
-	sleep        func(context.Context, time.Duration) error
-	maxAttempts  int
+	endpoint        *url.URL
+	planEndpoint    *url.URL
+	invoiceEndpoint *url.URL
+	httpClient      *http.Client
+	sleep           func(context.Context, time.Duration) error
+	maxAttempts     int
 }
 
 type ClientOption func(*Client)
@@ -44,6 +45,7 @@ func WithEndpoint(endpoint string) ClientOption {
 		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
 			client.endpoint = parsed
 			client.planEndpoint = parsed
+			client.invoiceEndpoint = parsed
 		}
 	}
 }
@@ -86,9 +88,11 @@ func WithMaxAttempts(attempts int) ClientOption {
 func NewClient(options ...ClientOption) *Client {
 	endpoint, _ := url.Parse(defaultEndpoint)
 	planEndpoint, _ := url.Parse(defaultPlanEndpoint)
+	invoiceEndpoint, _ := url.Parse(defaultInvoiceEndpoint)
 	client := &Client{
-		endpoint:     endpoint,
-		planEndpoint: planEndpoint,
+		endpoint:        endpoint,
+		planEndpoint:    planEndpoint,
+		invoiceEndpoint: invoiceEndpoint,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
@@ -125,7 +129,7 @@ func (client *Client) GetCodingPlanUsage(ctx context.Context, apiKey string) (mo
 func (client *Client) get(ctx context.Context, endpoint *url.URL, apiKey string) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= client.maxAttempts; attempt++ {
-		raw, retryable, err := client.getOnce(ctx, endpoint, apiKey)
+		raw, retryable, err := client.sendOnce(ctx, http.MethodGet, endpoint, nil, apiKey)
 		if err == nil {
 			return raw, nil
 		}
@@ -140,12 +144,15 @@ func (client *Client) get(ctx context.Context, endpoint *url.URL, apiKey string)
 	return nil, lastErr
 }
 
-func (client *Client) getOnce(ctx context.Context, endpoint *url.URL, apiKey string) ([]byte, bool, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+func (client *Client) sendOnce(ctx context.Context, method string, endpoint *url.URL, body []byte, apiKey string) ([]byte, bool, error) {
+	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, false, fmt.Errorf("构造智谱请求: %w", err)
 	}
 	request.Header.Set("Authorization", apiKey)
+	if len(body) > 0 {
+		request.Header.Set("Content-Type", "application/json; charset=utf-8")
+	}
 	request.Header.Set("Accept", "application/json, text/plain, */*")
 	request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	request.Header.Set("User-Agent", "coding-plan-usage/1.0")

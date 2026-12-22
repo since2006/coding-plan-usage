@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -15,38 +16,53 @@ const invoiceQueryTimeout = 10 * time.Second
 // configuration order. It does not query usage.
 func (collector *Collector) CollectDetails(ctx context.Context) []model.AccountDetail {
 	details := make([]model.AccountDetail, len(collector.accounts))
-	semaphore := make(chan struct{}, collector.maxConcurrency)
-	var waitGroup sync.WaitGroup
-	for index, account := range collector.accounts {
-		provider := account.Provider
-		if provider == "" {
-			provider = config.ProviderVolcengine
-		}
-		detail := &details[index]
-		detail.Account = account.Name
-		detail.Provider = provider
-
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
-			// 名额用尽而请求已取消时，后续查询会立即因 ctx 失败，无需单独处理。
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-
-			detail.Plan, detail.PlanError = collector.lookupPlan(ctx, provider, account)
-			if provider == config.ProviderVolcengine && collector.volcClient != nil {
-				detail.Invoice, detail.InvoiceError = collector.lookupInvoice(ctx, account)
-			}
-		}()
-	}
-	waitGroup.Wait()
+	collector.forEachAccount(func(index int, account config.Account) {
+		provider := providerOf(account)
+		detail := model.AccountDetail{Account: account.Name, Provider: provider}
+		detail.Plan, detail.PlanError = collector.lookupPlan(ctx, provider, account)
+		detail.Invoice, detail.InvoiceError = collector.lookupInvoice(ctx, provider, account)
+		details[index] = detail
+	})
 	return details
 }
 
-func (collector *Collector) lookupInvoice(ctx context.Context, account config.Account) (*model.Invoice, string) {
+// forEachAccount runs task for every account with bounded concurrency. 请求取消后
+// 剩余任务仍会执行，但其中的查询会立即因 ctx 失败。
+func (collector *Collector) forEachAccount(task func(index int, account config.Account)) {
+	semaphore := make(chan struct{}, collector.maxConcurrency)
+	var waitGroup sync.WaitGroup
+	for index, account := range collector.accounts {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			task(index, account)
+		}()
+	}
+	waitGroup.Wait()
+}
+
+func providerOf(account config.Account) string {
+	if account.Provider == "" {
+		return config.ProviderVolcengine
+	}
+	return account.Provider
+}
+
+func (collector *Collector) lookupInvoice(ctx context.Context, provider string, account config.Account) (*model.Invoice, string) {
 	ctx, cancel := context.WithTimeout(ctx, invoiceQueryTimeout)
 	defer cancel()
-	invoice, err := collector.volcClient.GetInvoice(ctx, account.AccessKeyID, account.SecretAccessKey)
+	var invoice *model.Invoice
+	var err error
+	switch {
+	case provider == config.ProviderVolcengine && collector.volcClient != nil:
+		invoice, err = collector.volcClient.GetInvoice(ctx, account.AccessKeyID, account.SecretAccessKey)
+	case provider == config.ProviderZhipu && collector.zhipuClient != nil:
+		invoice, err = collector.zhipuClient.GetInvoice(ctx, account.APIKey)
+	default:
+		err = fmt.Errorf("账号平台 %q 没有可用的客户端", provider)
+	}
 	if err != nil {
 		return nil, redactError(err.Error(), account)
 	}

@@ -22,11 +22,16 @@ type VolcUsageClient interface {
 	GetCodingPlanUsage(ctx context.Context, accessKeyID, secretAccessKey string) (model.Usage, error)
 	GetCodingPlan(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Plan, error)
 	GetInvoice(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Invoice, error)
+	PrepareInvoice(ctx context.Context, accessKeyID, secretAccessKey string) (*model.InvoiceDraft, error)
+	SubmitInvoice(ctx context.Context, accessKeyID, secretAccessKey string, confirmed model.InvoiceDraft, agreedAt time.Time) (string, error)
 }
 
 type ZhipuUsageClient interface {
 	GetCodingPlanUsage(ctx context.Context, apiKey string) (model.Usage, error)
 	GetCodingPlan(ctx context.Context, apiKey string) (*model.Plan, error)
+	GetInvoice(ctx context.Context, apiKey string) (*model.Invoice, error)
+	PrepareInvoice(ctx context.Context, apiKey string) (*model.InvoiceDraft, error)
+	SubmitInvoice(ctx context.Context, apiKey string, confirmed model.InvoiceDraft) error
 }
 
 type Collector struct {

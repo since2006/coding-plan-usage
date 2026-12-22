@@ -77,6 +77,7 @@ GET/POST /api/v1/vendor/wecom/bot/callback
 GET /status
 GET /usage
 GET /accounts
+GET/POST /accounts/invoice
 ```
 
 在企业微信智能机器人管理页选择“使用 URL 回调”，公网 URL 填写 `https://你的域名/api/v1/vendor/wecom/bot/callback`，Token 和 EncodingAESKey 必须与配置一致。服务会完成 GET 验证、POST 验签与解密；用户发送消息后，回调先快速返回，再通过企业微信提供的一次性 `response_url` 异步回复最新用量。重复的 `msgid` 在两小时内只处理一次。公网 HTTPS、域名证书和反向代理由部署环境提供。
@@ -87,15 +88,21 @@ GET /accounts
 
 `schedule.daily_at` 必须是 `"HH:MM"` 时刻列表，使用 24 小时制；列表不能为空，时刻不能重复。
 
-`GET /accounts` 会实时查询并以表格列出每个账号的套餐档位、到期日期（按 `schedule.timezone` 换算）、剩余天数和自动续费状态，以及火山账号的可开票金额与已开票金额，按到期先后排序。某一项查询失败时只在对应单元格显示“查询失败”，原因写入日志。页面只读，不会提交开票申请，也不计入 `active_queries_today`。该页面包含财务信息，使用 HTTP Basic Auth 保护：用户名为 `admin`，代码中只保存密码的 SHA-256（`internal/accounts/handler.go` 的 `authPasswordHash`）。更换密码时用足够长的随机串，执行 `printf '%s' '新密码' | shasum -a 256` 后替换该值并重新部署。Basic Auth 不加密传输，公网访问必须经过 HTTPS。
+`GET /accounts` 会实时查询并以表格列出每个账号的套餐档位、到期日期（按 `schedule.timezone` 换算）、剩余天数和自动续费状态，以及可开票金额与已开票金额，按到期先后排序。某一项查询失败时只在对应单元格显示“查询失败”，原因写入日志。查询不计入 `active_queries_today`。该页面包含财务信息，使用 HTTP Basic Auth 保护：用户名为 `admin`，密码的 SHA-256 来自 GitHub Secret `ACCOUNTS_PASSWORD_SHA256`，部署时编译进程序，不写入代码；未注入时一律拒绝登录。更换密码时执行 `printf '%s' '新密码' | shasum -a 256 | cut -d' ' -f1 | gh secret set ACCOUNTS_PASSWORD_SHA256`，再重新部署。Basic Auth 不加密传输，公网访问必须经过 HTTPS。
 
 日报、预警和 `/usage` 不再显示常规到期日期，只在套餐 7 天内到期或已到期、且未开自动续费时提示，如 `套餐 2027-01-15 到期，未开自动续费 (4d 15h 0m)`；查询失败只记录警告日志，不影响用量汇总。
 
-智谱的到期日期取自当前周期的下次续费日。智谱订阅接口 `/api/biz/subscription/list` 和火山开票接口 `GetInvoiceAccount`（服务 `bill_volcano_engine`）均未见于官方公开文档，将来可能变化。
+`/accounts/invoice` 可为火山和智谱账号批量申请发票，与 `/accounts` 使用同一个 Basic Auth。打开页面只做预览：列出每个账号的全部可开票金额，以及控制台里预填的企业抬头、税号和接收邮箱（智谱使用企业普票抬头）；勾选账号、确认信息并同意《火山引擎开具增值税发票申请书》（仅适用于火山账号）后提交，**才会产生真实的开票申请**。
+
+- 每份预览 10 分钟内有效，只能提交一次；提交前会重新查询，信息与确认时不一致则不提交。
+- 开票请求只发送一次，绝不自动重试。没有收到明确结果的账号显示为“结果未知”，在进程重启前不能再次提交，应先到对应平台的控制台核对开票记录；重启会清除这一锁定。
+- 企业实名、启用企业财务管理、需要补充证明材料或已有进行中申请的火山账号，以及账单涉及多个开票主体的智谱账号不会提交，需要到控制台处理。
+
+智谱的到期日期取自当前周期的下次续费日。智谱的 `/api/biz/subscription/list`、`/api/finance/invoice/*` 和火山费用中心的开票接口（服务 `bill_volcano_engine`）均未见于官方公开文档，将来可能变化。
 
 相对状态路径以配置文件所在目录为基准。`config.yaml` 同时包含平台凭证、机器人 webhook、回调 Token 和加密密钥，已经加入 `.gitignore`，仍应限制为仅运行用户可读。
 
-每组 AK/SK 必须属于要查询的火山账号，并具备方舟用量查询权限；要显示到期日期，还需允许调用 `GetPersonalPlan`；要显示开票金额，还需费用中心的查询权限。推理使用的 `ark-...` API Key 不能替代控制面 AK/SK。
+每组 AK/SK 必须属于要查询的火山账号，并具备方舟用量查询权限；要显示到期日期，还需允许调用 `GetPersonalPlan`；要显示开票金额，还需费用中心的查询权限，一键开票还需开票权限。推理使用的 `ark-...` API Key 不能替代控制面 AK/SK。
 
 智谱必须使用 GLM Coding Plan API Key。智谱官方用量查询插件目前明确以个人版套餐为主；团队版 Key 的返回结构和附加请求头没有在公开接口中形成稳定约定，应先使用 `once --dry-run` 验证。
 
@@ -152,6 +159,7 @@ go build -o coding-plan-usage ./cmd/coding-plan-usage
 - `DEPLOY_HOST`：服务器域名或 IPv4 地址
 - `DEPLOY_USER`：SSH 登录用户
 - `DEPLOY_PASSWORD`：SSH 登录密码
+- `ACCOUNTS_PASSWORD_SHA256`：`/accounts` 登录密码的 SHA-256（64 位小写十六进制）
 - `DEPLOY_PORT`：可选，SSH 端口，默认 `22`
 
 可选的 Actions Variables：

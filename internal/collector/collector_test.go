@@ -3,6 +3,8 @@ package collector
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,6 +53,26 @@ func (client *fakeUsageClient) GetInvoice(context.Context, string, string) (*mod
 	return &model.Invoice{AvailableCents: 29980}, nil
 }
 
+func (client *fakeUsageClient) PrepareInvoice(_ context.Context, accessKeyID, _ string) (*model.InvoiceDraft, error) {
+	switch accessKeyID {
+	case "blocked-ak":
+		return nil, &model.InvoiceBlockedError{Reason: "没有可开票金额"}
+	case "bad-ak":
+		return nil, errors.New("denied for bad-ak")
+	}
+	return &model.InvoiceDraft{AmountCents: 100}, nil
+}
+
+func (client *fakeUsageClient) SubmitInvoice(_ context.Context, accessKeyID, _ string, confirmed model.InvoiceDraft, _ time.Time) (string, error) {
+	switch accessKeyID {
+	case "unknown-ak":
+		return "", &model.InvoiceUnknownError{Err: errors.New("timeout for unknown-ak")}
+	case "bad-ak":
+		return "", errors.New("denied for bad-ak")
+	}
+	return "APP-" + strconv.FormatInt(confirmed.AmountCents, 10), nil
+}
+
 type fakeZhipuUsageClient struct {
 	usage     *model.Usage
 	plan      *model.Plan
@@ -65,6 +87,21 @@ func (client *fakeZhipuUsageClient) GetCodingPlanUsage(_ context.Context, apiKey
 		return *client.usage, nil
 	}
 	return model.Usage{}, errors.New("invalid api key " + apiKey)
+}
+
+func (client *fakeZhipuUsageClient) GetInvoice(context.Context, string) (*model.Invoice, error) {
+	return &model.Invoice{AvailableCents: 141707}, nil
+}
+
+func (client *fakeZhipuUsageClient) PrepareInvoice(context.Context, string) (*model.InvoiceDraft, error) {
+	return &model.InvoiceDraft{AmountCents: 200}, nil
+}
+
+func (client *fakeZhipuUsageClient) SubmitInvoice(_ context.Context, apiKey string, confirmed model.InvoiceDraft) error {
+	if confirmed.AmountCents != 200 {
+		return errors.New("unexpected draft for " + apiKey)
+	}
+	return nil
 }
 
 func (client *fakeZhipuUsageClient) GetCodingPlan(context.Context, string) (*model.Plan, error) {
@@ -169,7 +206,7 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 	if got := details[0]; got.Account != "volc" || got.Provider != config.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
 		t.Fatalf("volc detail = %+v", got)
 	}
-	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice != nil || got.InvoiceError != "" {
+	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice == nil || got.Invoice.AvailableCents != 141707 || got.InvoiceError != "" {
 		t.Fatalf("zhipu detail = %+v", got)
 	}
 	if zhipuClient.calls.Load() != 0 || volcClient.maxActive.Load() != 0 {
@@ -180,5 +217,38 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 	detail := New(accounts[:1], volcClient).CollectDetails(context.Background())[0]
 	if detail.Plan == nil || detail.Invoice != nil || detail.InvoiceError != "invoice denied for ***" {
 		t.Fatalf("detail = %+v", detail)
+	}
+}
+
+func TestInvoicingCoversOnlySelectedAccounts(t *testing.T) {
+	collector := New([]config.Account{
+		{Name: "ok", AccessKeyID: "ok-ak"},
+		{Name: "blocked", AccessKeyID: "blocked-ak"},
+		{Name: "bad", AccessKeyID: "bad-ak"},
+		{Name: "unknown", AccessKeyID: "unknown-ak"},
+		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "key"},
+	}, &fakeUsageClient{}, WithZhipuClient(&fakeZhipuUsageClient{}))
+
+	draft := model.InvoiceDraft{AmountCents: 100}
+	wantPreviews := []model.InvoicePreview{
+		{Account: "ok", Draft: &draft},
+		{Account: "blocked", Blocked: "没有可开票金额"},
+		{Account: "bad", Error: "denied for ***"},
+		{Account: "unknown", Draft: &draft},
+		{Account: "zhipu", Draft: &model.InvoiceDraft{AmountCents: 200}},
+	}
+	if got := collector.PreviewInvoices(context.Background()); !reflect.DeepEqual(got, wantPreviews) {
+		t.Fatalf("previews = %+v", got)
+	}
+
+	wantResults := []model.InvoiceResult{
+		{Account: "ok", Outcome: model.InvoiceSubmitted, ApplicationNo: "APP-100"},
+		{Account: "bad", Outcome: model.InvoiceNotSubmitted, Message: "denied for ***"},
+		{Account: "unknown", Outcome: model.InvoiceUnknown, Message: "timeout for ***"},
+		{Account: "zhipu", Outcome: model.InvoiceSubmitted},
+	}
+	got := collector.SubmitInvoices(context.Background(), map[string]model.InvoiceDraft{"ok": draft, "bad": draft, "unknown": draft, "zhipu": {AmountCents: 200}}, time.Now())
+	if !reflect.DeepEqual(got, wantResults) {
+		t.Fatalf("results = %+v", got)
 	}
 }

@@ -250,11 +250,12 @@ func runValidate(arguments []string) int {
 }
 
 type applicationRuntime struct {
-	config  config.Config
-	runner  *app.Runner
-	details accountspage.Query
-	status  *statuspage.Counter
-	logger  *slog.Logger
+	config   config.Config
+	runner   *app.Runner
+	details  accountspage.Query
+	invoicer accountspage.Invoicer
+	status   *statuspage.Counter
+	logger   *slog.Logger
 }
 
 func buildRuntime(configPath string) (*applicationRuntime, error) {
@@ -294,11 +295,12 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 		return nil, err
 	}
 	return &applicationRuntime{
-		config:  cfg,
-		runner:  runner,
-		details: usageCollector.CollectDetails,
-		status:  statusCounter,
-		logger:  logger,
+		config:   cfg,
+		runner:   runner,
+		details:  usageCollector.CollectDetails,
+		invoicer: usageCollector,
+		status:   statusCounter,
+		logger:   logger,
 	}, nil
 }
 
@@ -323,7 +325,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	if err != nil {
 		return nil, nil, err
 	}
-	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.config.Location, runtime.logger, nil)
+	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.invoicer, runtime.config.Location, runtime.logger, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -339,6 +341,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	mux.Handle(statuspage.Path, runtime.status)
 	mux.Handle(usagepage.Path, usageHandler)
 	mux.Handle(accountspage.Path, accountsHandler)
+	mux.Handle(accountspage.InvoicePath, accountsHandler)
 	server := &http.Server{
 		Addr:              bot.ListenAddress,
 		Handler:           mux,

@@ -39,6 +39,7 @@ jobs:
         shell: bash
         env:
           DEPLOY_GOARCH: ${{ vars.DEPLOY_GOARCH || 'amd64' }}
+          ACCOUNTS_PASSWORD_SHA256: ${{ secrets.ACCOUNTS_PASSWORD_SHA256 }}
         run: |
           set -euo pipefail
 
@@ -50,9 +51,14 @@ jobs:
               ;;
           esac
 
+          if [[ ! "$ACCOUNTS_PASSWORD_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Secret ACCOUNTS_PASSWORD_SHA256 未配置或不是 64 位小写十六进制"
+            exit 1
+          fi
+
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_GOARCH" \
-            go build -trimpath -ldflags="-s -w" \
+            go build -trimpath -ldflags="-s -w -X coding-plan-usage/internal/accounts.authPasswordHash=$ACCOUNTS_PASSWORD_SHA256" \
             -o dist/coding-plan-usage ./cmd/coding-plan-usage
 
       - name: SCP 上传二进制

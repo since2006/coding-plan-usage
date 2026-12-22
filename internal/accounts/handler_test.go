@@ -20,6 +20,7 @@ func serve(t *testing.T, method string, now time.Time, details []model.AccountDe
 	t.Helper()
 	handler, err := NewHandler(
 		func(context.Context) []model.AccountDetail { return details },
+		nil,
 		time.FixedZone("CST", 8*60*60),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		func() time.Time { return now },
@@ -50,7 +51,7 @@ func TestHandlerListsExpiryAndInvoices(t *testing.T) {
 	for _, want := range []string{
 		"¥1,234,867.60", "未计入 1 个查询失败的账号", "<dd>2027-01-15</dd>", "<dd>1 个</dd>",
 		"&lt;soon&gt;", `2027-01-15 <span class="warn">剩 5 天</span>`, `class="warn">未开启`,
-		`2027-02-10 <span class="muted">剩 31 天</span>`, "¥1,234,567.80", "申请中", "¥499.80", "冻结 ¥1.00", "未接入",
+		`2027-02-10 <span class="muted">剩 31 天</span>`, "¥1,234,567.80", "申请中", "¥499.80", "冻结 ¥1.00",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body does not contain %q", want)
@@ -83,7 +84,7 @@ func TestHandlerRequiresBasicAuthBeforeQuerying(t *testing.T) {
 	handler, err := NewHandler(func(context.Context) []model.AccountDetail {
 		t.Error("unauthorized request must not query accounts")
 		return nil
-	}, nil, nil, nil)
+	}, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,27 @@ func TestRemainingDaysCountsCalendarDays(t *testing.T) {
 }
 
 func TestNewHandlerRejectsNilQuery(t *testing.T) {
-	if _, err := NewHandler(nil, nil, nil, nil); err == nil {
+	if _, err := NewHandler(nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("expected nil query error")
+	}
+}
+
+func TestHandlerRejectsLoginsWithoutConfiguredPassword(t *testing.T) {
+	handler, err := NewHandler(func(context.Context) []model.AccountDetail {
+		t.Error("query ran without authentication")
+		return nil
+	}, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.passwordHash = ""
+	for _, password := range []string{"", "test-password"} {
+		request := httptest.NewRequest(http.MethodGet, Path, nil)
+		request.SetBasicAuth("admin", password)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("password %q: status = %d", password, response.Code)
+		}
 	}
 }
