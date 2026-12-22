@@ -59,6 +59,10 @@ func newInvoiceServer(t *testing.T, responses map[string]string) *invoiceServer 
 		if !exists {
 			t.Errorf("unexpected action %q", action)
 		}
+		if unwrapped, raw := strings.CutPrefix(response, "raw:"); raw {
+			fmt.Fprint(writer, unwrapped)
+			return
+		}
 		if strings.HasPrefix(response, `{"ResponseMetadata"`) {
 			fmt.Fprint(writer, response)
 			return
@@ -115,6 +119,18 @@ func TestSubmitInvoiceSendsConsolePayloadOnce(t *testing.T) {
     }`)
 }
 
+func TestSubmitInvoiceAcceptsAnyResultWithoutError(t *testing.T) {
+	for _, result := range []string{`[]`, `[{"AccountID":1}]`, `null`, `{}`, `raw:{"ResponseMetadata":{}}`} {
+		responses := invoiceResponses()
+		responses["ApplyByAmountForAccountTime"] = result
+		server := newInvoiceServer(t, responses)
+		applicationNo, err := server.client().SubmitInvoice(context.Background(), "AK", "SK", confirmedDraft, time.Now())
+		if err != nil || applicationNo != "" || server.applyCalls.Load() != 1 {
+			t.Errorf("Result %s: applicationNo = %q, error = %v, calls = %d", result, applicationNo, err, server.applyCalls.Load())
+		}
+	}
+}
+
 func TestSubmitInvoiceRefusesChangedDraft(t *testing.T) {
 	server := newInvoiceServer(t, invoiceResponses())
 	stale := confirmedDraft
@@ -137,6 +153,7 @@ func TestSubmitInvoiceClassifiesFailuresWithoutRetrying(t *testing.T) {
 		{name: "rejected with status 200", status: http.StatusOK, response: `{"ResponseMetadata":{"Error":{"Code":"Denied","Message":"no"}}}`},
 		{name: "unsuccessful result", status: http.StatusOK, response: `{"Success":false}`},
 		{name: "server error", status: http.StatusBadGateway, response: `{"ResponseMetadata":{"Error":{"Code":"InternalError","Message":"x"}}}`, wantUnknown: true},
+		{name: "missing metadata", status: http.StatusOK, response: `raw:{}`, wantUnknown: true},
 		{name: "broken body", status: http.StatusOK, response: `{"ResponseMetadata"`, wantUnknown: true},
 	}
 	for _, test := range tests {

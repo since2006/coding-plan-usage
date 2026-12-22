@@ -126,23 +126,42 @@ func (client *Client) SubmitInvoice(ctx context.Context, accessKeyID, secretAcce
 		}
 		return "", &model.InvoiceUnknownError{Err: err}
 	}
-	var envelope struct {
-		Result struct {
-			Success       *bool           `json:"Success"`
-			ApplicationNo json.RawMessage `json:"ApplicationNo"`
-		} `json:"Result"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return "", &model.InvoiceUnknownError{Err: fmt.Errorf("解析开票申请响应: %w", err)}
-	}
-	if envelope.Result.Success != nil && !*envelope.Result.Success {
-		return "", errors.New("火山拒绝了开票申请")
-	}
-	applicationNo := strings.Trim(string(envelope.Result.ApplicationNo), `"`)
-	if applicationNo == "null" {
-		applicationNo = ""
+	applicationNo, err := parseApplyResponse(raw)
+	if err != nil {
+		var rejected *model.InvoiceBlockedError
+		if errors.As(err, &rejected) {
+			return "", err
+		}
+		return "", &model.InvoiceUnknownError{Err: err}
 	}
 	return applicationNo, nil
+}
+
+// parseApplyResponse follows the console: a response with ResponseMetadata and
+// no error (callOnce already checked that) means the application was accepted,
+// whatever Result holds. 实测成功时 Result 是数组，且不一定带有申请编号。
+func parseApplyResponse(raw []byte) (string, error) {
+	var envelope struct {
+		ResponseMetadata *json.RawMessage `json:"ResponseMetadata"`
+		Result           json.RawMessage  `json:"Result"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return "", fmt.Errorf("解析开票申请响应: %w", err)
+	}
+	if envelope.ResponseMetadata == nil {
+		return "", errors.New("开票申请响应缺少 ResponseMetadata")
+	}
+	var result struct {
+		Success       *bool  `json:"Success"`
+		ApplicationNo string `json:"ApplicationNo"`
+	}
+	if err := json.Unmarshal(envelope.Result, &result); err != nil {
+		return "", nil
+	}
+	if result.Success != nil && !*result.Success {
+		return "", blocked("火山拒绝了开票申请")
+	}
+	return result.ApplicationNo, nil
 }
 
 func invoiceCredentials(accessKeyID, secretAccessKey string) Credentials {
