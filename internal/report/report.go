@@ -14,6 +14,10 @@ import (
 const (
 	weComMarkdownLimit = 4096
 	chunkSafetyLimit   = 3900
+
+	planStatusExpired = "Expired"
+	// 简洁视图只在套餐剩余时间不超过该时长且未开自动续费时提示。
+	planExpiryNotice = 7 * 24 * time.Hour
 )
 
 var periodLabels = map[string]string{
@@ -207,10 +211,50 @@ func (renderer *Renderer) accountEntry(usage model.AccountUsage, generatedAt tim
 		}
 		periods = append(periods, periodSummary)
 	}
-	if len(periods) == 0 {
-		return fmt.Sprintf("- %s：暂无用量数据", account)
+	summary := "暂无用量数据"
+	if len(periods) > 0 {
+		summary = strings.Join(periods, "，")
 	}
-	return fmt.Sprintf("- %s：%s", account, strings.Join(periods, "，"))
+	if plan := renderer.planSummary(usage.Plan, generatedAt, verbose); plan != "" {
+		summary += "；" + plan
+	}
+	return fmt.Sprintf("- %s：%s", account, summary)
+}
+
+// planSummary always describes the plan in verbose reports. Concise reports only
+// mention a plan that is about to lapse because it will not renew itself.
+func (renderer *Renderer) planSummary(plan *model.Plan, generatedAt time.Time, verbose bool) string {
+	if plan == nil {
+		return ""
+	}
+	endDate := plan.EndAt.In(renderer.location).Format("2006-01-02")
+	remaining := plan.EndAt.Sub(generatedAt)
+	expired := plan.Status == planStatusExpired || remaining <= 0
+
+	if verbose {
+		summary := endDate + " 到期"
+		if expired {
+			summary = endDate + " 已到期"
+		}
+		if plan.Tier != "" {
+			summary = escapeInlineText(truncateUTF8(plan.Tier, 40)) + " · " + summary
+		}
+		if plan.AutoRenew {
+			summary += "（自动续费）"
+		}
+		return "*" + summary + "*"
+	}
+
+	if plan.AutoRenew {
+		return ""
+	}
+	if expired {
+		return "**套餐已于 " + endDate + " 到期**"
+	}
+	if remaining > planExpiryNotice {
+		return ""
+	}
+	return "**套餐 " + endDate + " 到期，未开自动续费** *(" + formatRemainingTime(remaining) + ")*"
 }
 
 func (renderer *Renderer) formatPercent(percent float64) string {

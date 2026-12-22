@@ -12,10 +12,15 @@ import (
 	"coding-plan-usage/internal/model"
 )
 
-const defaultMaxConcurrency = 5
+const (
+	defaultMaxConcurrency = 5
+	// 套餐信息只是附加展示，单独限时以免拖慢用量汇总。
+	planQueryTimeout = 5 * time.Second
+)
 
 type VolcUsageClient interface {
 	GetCodingPlanUsage(ctx context.Context, accessKeyID, secretAccessKey string) (model.Usage, error)
+	GetCodingPlan(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Plan, error)
 }
 
 type ZhipuUsageClient interface {
@@ -127,10 +132,24 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 				Periods:     usage.Periods,
 				CollectedAt: collectedAt,
 			}
+			if provider == config.ProviderVolcengine {
+				collector.attachPlan(ctx, account, &results[index])
+			}
 		}()
 	}
 	waitGroup.Wait()
 	return results
+}
+
+func (collector *Collector) attachPlan(ctx context.Context, account config.Account, result *model.AccountUsage) {
+	ctx, cancel := context.WithTimeout(ctx, planQueryTimeout)
+	defer cancel()
+	plan, err := collector.volcClient.GetCodingPlan(ctx, account.AccessKeyID, account.SecretAccessKey)
+	if err != nil {
+		result.PlanError = redactError(err.Error(), account)
+		return
+	}
+	result.Plan = plan
 }
 
 func redactError(message string, account config.Account) string {

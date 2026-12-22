@@ -20,6 +20,14 @@ type Period struct {
 	ResetAt        *time.Time
 }
 
+// Plan describes the purchased subscription behind an account.
+type Plan struct {
+	Tier      string
+	Status    string
+	EndAt     time.Time
+	AutoRenew bool
+}
+
 // Usage is a provider-neutral Coding Plan quota snapshot.
 type Usage struct {
 	Status    string
@@ -35,6 +43,12 @@ type AccountUsage struct {
 	Periods     []Period
 	CollectedAt time.Time
 	Error       string
+
+	// Plan is optional: it stays nil when the provider does not expose
+	// subscription details or when looking them up failed.
+	Plan *Plan
+	// PlanError explains a failed lookup. It never invalidates Periods.
+	PlanError string
 }
 
 func (u AccountUsage) Period(level string) (Period, bool) {

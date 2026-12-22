@@ -12,6 +12,9 @@ import (
 )
 
 type fakeUsageClient struct {
+	plan      *model.Plan
+	planErr   error
+	planCalls atomic.Int32
 	active    atomic.Int32
 	maxActive atomic.Int32
 }
@@ -30,6 +33,14 @@ func (client *fakeUsageClient) GetCodingPlanUsage(_ context.Context, accessKeyID
 		return model.Usage{}, errors.New("AccessDenied for bad-ak with bad-sk")
 	}
 	return model.Usage{Status: "Running"}, nil
+}
+
+func (client *fakeUsageClient) GetCodingPlan(ctx context.Context, _, _ string) (*model.Plan, error) {
+	client.planCalls.Add(1)
+	if _, limited := ctx.Deadline(); !limited {
+		return nil, errors.New("plan query must have its own deadline")
+	}
+	return client.plan, client.planErr
 }
 
 type fakeZhipuUsageClient struct {
@@ -77,5 +88,31 @@ func TestCollectorDispatchesZhipuAccountAndRedactsAPIKey(t *testing.T) {
 	}
 	if got, want := results[1].Error, "invalid api key ***"; got != want {
 		t.Fatalf("zhipu error = %q, want %q", got, want)
+	}
+}
+
+func TestCollectorAttachesPlanOnlyToSuccessfulVolcAccounts(t *testing.T) {
+	client := &fakeUsageClient{plan: &model.Plan{Tier: "Pro"}}
+	results := New([]config.Account{
+		{Name: "volc", AccessKeyID: "ak", SecretAccessKey: "sk"},
+		{Name: "bad", AccessKeyID: "bad-ak", SecretAccessKey: "bad-sk"},
+		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "key"},
+	}, client, WithZhipuClient(&fakeZhipuUsageClient{})).Collect(context.Background())
+	if results[0].Plan == nil || results[0].Plan.Tier != "Pro" || results[0].PlanError != "" {
+		t.Fatalf("volc result = %+v", results[0])
+	}
+	if results[1].Plan != nil || results[2].Plan != nil || client.planCalls.Load() != 1 {
+		t.Fatalf("results = %+v, plan calls = %d", results, client.planCalls.Load())
+	}
+}
+
+func TestCollectorKeepsUsageWhenPlanQueryFails(t *testing.T) {
+	client := &fakeUsageClient{planErr: errors.New("AccessDenied for my-ak with my-sk")}
+	result := New([]config.Account{{Name: "volc", AccessKeyID: "my-ak", SecretAccessKey: "my-sk"}}, client).Collect(context.Background())[0]
+	if result.Error != "" || result.Status != "Running" || result.Plan != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.PlanError != "AccessDenied for *** with ***" {
+		t.Fatalf("plan error = %q", result.PlanError)
 	}
 }

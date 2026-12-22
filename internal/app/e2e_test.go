@@ -29,7 +29,16 @@ func TestEndToEndCollectAggregateAndPush(t *testing.T) {
 	var apiCalls atomic.Int32
 	apiServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		apiCalls.Add(1)
-		if request.URL.Query().Get("Action") != "GetCodingPlanUsage" || request.Header.Get("Authorization") == "" {
+		if request.Header.Get("Authorization") == "" {
+			http.Error(writer, "bad request", http.StatusBadRequest)
+			return
+		}
+		switch request.URL.Query().Get("Action") {
+		case "GetCodingPlanUsage":
+		case "GetPersonalPlan":
+			fmt.Fprint(writer, `{"Result":{"PlanType":"Pro","Status":"Running","EndTime":"2026-08-27T00:00:00+08:00","AutoRenew":false}}`)
+			return
+		default:
 			http.Error(writer, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -73,10 +82,10 @@ func TestEndToEndCollectAggregateAndPush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if !outcome.Sent || outcome.Kind != report.KindAlert || apiCalls.Load() != 1 {
+	if !outcome.Sent || outcome.Kind != report.KindAlert || apiCalls.Load() != 2 {
 		t.Fatalf("outcome = %+v, apiCalls = %d", outcome, apiCalls.Load())
 	}
-	if !strings.Contains(pushed, "account-a") || !strings.Contains(pushed, "95.0%") {
+	if !strings.Contains(pushed, "account-a") || !strings.Contains(pushed, "95.0%") || !strings.Contains(pushed, "套餐 2026-08-27 到期，未开自动续费") {
 		t.Fatalf("pushed message = %s", pushed)
 	}
 	loaded, err := store.Load()

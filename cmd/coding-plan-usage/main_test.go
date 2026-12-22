@@ -114,6 +114,29 @@ func TestWeComBotServerExposesUsagePage(t *testing.T) {
 	}
 }
 
+func TestOnceModeSelectsPreview(t *testing.T) {
+	tests := []struct {
+		dryRun, verbose bool
+		want            app.ExecuteMode
+	}{
+		{want: app.ModeOnce},
+		{dryRun: true, want: app.ModeDryRun},
+		{dryRun: true, verbose: true, want: app.ModeDryRunVerbose},
+	}
+	for _, test := range tests {
+		if got, err := onceMode(test.dryRun, test.verbose); err != nil || got != test.want {
+			t.Errorf("onceMode(%t, %t) = %q, %v, want %q", test.dryRun, test.verbose, got, err, test.want)
+		}
+	}
+}
+
+func TestOnceRejectsVerboseWithoutDryRun(t *testing.T) {
+	// 参数错误返回 2；若继续执行到读取配置，缺失的文件会返回 1。
+	if got := run([]string{"once", "--config", "does-not-exist.yaml", "--verbose"}); got != 2 {
+		t.Fatalf("exit code = %d, want 2", got)
+	}
+}
+
 type staticCollector struct {
 	usages []model.AccountUsage
 }

@@ -37,20 +37,23 @@ type Credentials struct {
 }
 
 type Client struct {
-	endpoint    *url.URL
-	httpClient  *http.Client
-	now         func() time.Time
-	sleep       func(context.Context, time.Duration) error
-	maxAttempts int
+	endpoint     *url.URL
+	planEndpoint *url.URL
+	httpClient   *http.Client
+	now          func() time.Time
+	sleep        func(context.Context, time.Duration) error
+	maxAttempts  int
 }
 
 type ClientOption func(*Client)
 
+// WithEndpoint sends every OpenAPI action to the given endpoint.
 func WithEndpoint(endpoint string) ClientOption {
 	return func(client *Client) {
 		parsed, err := url.Parse(endpoint)
 		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
 			client.endpoint = parsed
+			client.planEndpoint = parsed
 		}
 	}
 }
@@ -89,8 +92,10 @@ func WithMaxAttempts(attempts int) ClientOption {
 
 func NewClient(options ...ClientOption) *Client {
 	endpoint, _ := url.Parse(defaultEndpoint)
+	planEndpoint, _ := url.Parse(defaultPlanEndpoint)
 	client := &Client{
-		endpoint: endpoint,
+		endpoint:     endpoint,
+		planEndpoint: planEndpoint,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
@@ -105,42 +110,53 @@ func NewClient(options ...ClientOption) *Client {
 }
 
 func (client *Client) GetCodingPlanUsage(ctx context.Context, accessKeyID, secretAccessKey string) (model.Usage, error) {
-	credentials := Credentials{
+	query := url.Values{}
+	query.Set("Action", defaultAction)
+	query.Set("Region", defaultRegion)
+	query.Set("Version", defaultVersion)
+	raw, err := client.call(ctx, client.endpoint, query, []byte{}, newCredentials(accessKeyID, secretAccessKey))
+	if err != nil {
+		return model.Usage{}, err
+	}
+	return parseUsage(raw)
+}
+
+func newCredentials(accessKeyID, secretAccessKey string) Credentials {
+	return Credentials{
 		AccessKeyID:     accessKeyID,
 		SecretAccessKey: secretAccessKey,
 		Region:          defaultRegion,
 		Service:         defaultService,
 	}
+}
 
+// call sends a signed OpenAPI request, retrying transient failures, and returns
+// the raw body of a successful response.
+func (client *Client) call(ctx context.Context, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= client.maxAttempts; attempt++ {
-		usage, retryable, err := client.getOnce(ctx, credentials)
+		raw, retryable, err := client.callOnce(ctx, endpoint, query, body, credentials)
 		if err == nil {
-			return usage, nil
+			return raw, nil
 		}
 		lastErr = err
 		if !retryable || attempt == client.maxAttempts {
 			break
 		}
 		if err := client.sleep(ctx, time.Duration(1<<(attempt-1))*500*time.Millisecond); err != nil {
-			return model.Usage{}, err
+			return nil, err
 		}
 	}
-	return model.Usage{}, lastErr
+	return nil, lastErr
 }
 
-func (client *Client) getOnce(ctx context.Context, credentials Credentials) (model.Usage, bool, error) {
-	requestURL := *client.endpoint
-	query := requestURL.Query()
-	query.Set("Action", defaultAction)
-	query.Set("Region", credentials.Region)
-	query.Set("Version", defaultVersion)
+func (client *Client) callOnce(ctx context.Context, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, bool, error) {
+	requestURL := *endpoint
 	requestURL.RawQuery = query.Encode()
 
-	body := []byte{}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
 	if err != nil {
-		return model.Usage{}, false, fmt.Errorf("构造火山请求: %w", err)
+		return nil, false, fmt.Errorf("构造火山请求: %w", err)
 	}
 	request.Header.Set("Content-Type", defaultContentType)
 	request.Header.Set("User-Agent", "coding-plan-usage/1.0")
@@ -149,18 +165,18 @@ func (client *Client) getOnce(ctx context.Context, credentials Credentials) (mod
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return model.Usage{}, false, ctx.Err()
+			return nil, false, ctx.Err()
 		}
-		return model.Usage{}, true, fmt.Errorf("请求火山接口: %w", err)
+		return nil, true, fmt.Errorf("请求火山接口: %w", err)
 	}
 	defer response.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return model.Usage{}, true, fmt.Errorf("读取火山响应: %w", err)
+		return nil, true, fmt.Errorf("读取火山响应: %w", err)
 	}
 	if len(raw) > maxResponseBytes {
-		return model.Usage{}, false, errors.New("火山响应超过 1 MiB 限制")
+		return nil, false, errors.New("火山响应超过 1 MiB 限制")
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -171,20 +187,30 @@ func (client *Client) getOnce(ctx context.Context, credentials Credentials) (mod
 			apiErr.StatusCode = response.StatusCode
 		}
 		retryable := response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError
-		return model.Usage{}, retryable, apiErr
+		return nil, retryable, apiErr
 	}
 
-	var envelope responseEnvelope
+	var envelope struct {
+		ResponseMetadata responseMetadata `json:"ResponseMetadata"`
+	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return model.Usage{}, false, fmt.Errorf("解析火山响应 JSON: %w", err)
+		return nil, false, fmt.Errorf("解析火山响应 JSON: %w", err)
 	}
 	if envelope.ResponseMetadata.Error != nil {
-		return model.Usage{}, false, &APIError{
+		return nil, false, &APIError{
 			StatusCode: response.StatusCode,
 			Code:       envelope.ResponseMetadata.Error.Code,
 			Message:    envelope.ResponseMetadata.Error.Message,
 			RequestID:  envelope.ResponseMetadata.RequestID,
 		}
+	}
+	return raw, false, nil
+}
+
+func parseUsage(raw []byte) (model.Usage, error) {
+	var envelope responseEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return model.Usage{}, fmt.Errorf("解析火山响应 JSON: %w", err)
 	}
 
 	result := envelope.Result
@@ -196,7 +222,7 @@ func (client *Client) getOnce(ctx context.Context, credentials Credentials) (mod
 		}
 	}
 	if result == nil || len(result.QuotaUsage) == 0 {
-		return model.Usage{}, false, ErrNoSubscription
+		return model.Usage{}, ErrNoSubscription
 	}
 
 	periods := make([]model.Period, 0, len(result.QuotaUsage))
@@ -214,13 +240,13 @@ func (client *Client) getOnce(ctx context.Context, credentials Credentials) (mod
 		})
 	}
 	if len(periods) == 0 {
-		return model.Usage{}, false, ErrNoSubscription
+		return model.Usage{}, ErrNoSubscription
 	}
 	return model.Usage{
 		Status:    result.Status,
 		UpdatedAt: timestampToTime(result.UpdateTimestamp),
 		Periods:   sortPeriods(periods),
-	}, false, nil
+	}, nil
 }
 
 type responseEnvelope struct {

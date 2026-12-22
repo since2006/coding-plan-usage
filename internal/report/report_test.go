@@ -301,3 +301,59 @@ func TestFormatRemainingTime(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderPlanExpiry(t *testing.T) {
+	location, _ := time.LoadLocation("Asia/Shanghai")
+	renderer := NewRenderer(location, 90)
+	generatedAt := time.Date(2027, 1, 10, 9, 0, 0, 0, location)
+	// UTC input must be shown as the date in the configured time zone.
+	soon := time.Date(2027, 1, 14, 16, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		plan    *model.Plan
+		concise string
+		verbose string
+	}{
+		{name: "unknown"},
+		{
+			name:    "soon",
+			plan:    &model.Plan{Tier: "Pro", Status: "Running", EndAt: soon},
+			concise: "；**套餐 2027-01-15 到期，未开自动续费** *(4d 15h 0m)*",
+			verbose: "；*Pro · 2027-01-15 到期*",
+		},
+		{
+			name:    "soon with auto renew",
+			plan:    &model.Plan{Tier: "Pro", Status: "Running", EndAt: soon, AutoRenew: true},
+			verbose: "；*Pro · 2027-01-15 到期（自动续费）*",
+		},
+		{
+			name:    "exactly seven days",
+			plan:    &model.Plan{EndAt: generatedAt.Add(planExpiryNotice)},
+			concise: "；**套餐 2027-01-17 到期，未开自动续费** *(7d 0h 0m)*",
+			verbose: "；*2027-01-17 到期*",
+		},
+		{
+			name:    "later",
+			plan:    &model.Plan{Tier: "Lite", EndAt: generatedAt.Add(planExpiryNotice + time.Minute)},
+			verbose: "；*Lite · 2027-01-17 到期*",
+		},
+		{
+			name:    "expired",
+			plan:    &model.Plan{Tier: "Lite", Status: "Expired", EndAt: generatedAt.Add(-24 * time.Hour)},
+			concise: "；**套餐已于 2027-01-09 到期**",
+			verbose: "；*Lite · 2027-01-09 已到期*",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			usages := []model.AccountUsage{{Account: "a", Periods: []model.Period{{Level: model.LevelMonthly, Percent: 10}}, Plan: test.plan}}
+			prefix := "- **a**：月 10.0%"
+			if got := renderer.Render(KindDaily, usages, generatedAt)[0]; !strings.HasSuffix(got, prefix+test.concise) {
+				t.Errorf("concise report =\n%s\nwant suffix %q", got, prefix+test.concise)
+			}
+			if got := renderer.RenderVerbose(KindOnce, usages, generatedAt)[0]; !strings.HasSuffix(got, prefix+test.verbose) {
+				t.Errorf("verbose report =\n%s\nwant suffix %q", got, prefix+test.verbose)
+			}
+		})
+	}
+}

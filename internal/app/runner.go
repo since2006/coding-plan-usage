@@ -136,6 +136,9 @@ func (runner *Runner) Execute(ctx context.Context, mode ExecuteMode) (Outcome, e
 		} else {
 			outcome.Successful++
 		}
+		if usage.PlanError != "" {
+			runner.logger.Warn("套餐到期时间查询失败，不影响用量汇总", "account", usage.Account, "error", usage.PlanError)
+		}
 	}
 
 	if mode == ModeDryRun || mode == ModeDryRunVerbose {

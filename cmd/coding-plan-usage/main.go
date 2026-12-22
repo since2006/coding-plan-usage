@@ -175,11 +175,17 @@ func runOnce(arguments []string) int {
 	flags.SetOutput(os.Stderr)
 	configPath := flags.String("config", "config.yaml", "YAML 配置文件路径")
 	dryRun := flags.Bool("dry-run", false, "只查询并预览，不调用 webhook、不写状态")
+	verbose := flags.Bool("verbose", false, "预览详情视图：每个窗口的重置剩余时间和套餐到期日期，需与 --dry-run 同时使用")
 	if err := flags.Parse(arguments); err != nil {
 		return 2
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "once 不接受位置参数")
+		return 2
+	}
+	mode, err := onceMode(*dryRun, *verbose)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 
@@ -190,10 +196,6 @@ func runOnce(arguments []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	mode := app.ModeOnce
-	if *dryRun {
-		mode = app.ModeDryRun
-	}
 	outcome, err := runtime.runner.Execute(ctx, mode)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "执行失败：%v\n", err)
@@ -208,6 +210,21 @@ func runOnce(arguments []string) int {
 		return 1
 	}
 	return 0
+}
+
+// onceMode rejects --verbose on its own so that it never silently triggers a
+// push: the detailed report is only available as a preview.
+func onceMode(dryRun, verbose bool) (app.ExecuteMode, error) {
+	switch {
+	case dryRun && verbose:
+		return app.ModeDryRunVerbose, nil
+	case dryRun:
+		return app.ModeDryRun, nil
+	case verbose:
+		return "", errors.New("--verbose 只能与 --dry-run 同时使用")
+	default:
+		return app.ModeOnce, nil
+	}
 }
 
 func runValidate(arguments []string) int {
@@ -337,6 +354,6 @@ func printUsage(output *os.File) {
 	fmt.Fprintln(output)
 	fmt.Fprintln(output, "用法：")
 	fmt.Fprintln(output, "  coding-plan-usage run      --config config.yaml")
-	fmt.Fprintln(output, "  coding-plan-usage once     --config config.yaml [--dry-run]")
+	fmt.Fprintln(output, "  coding-plan-usage once     --config config.yaml [--dry-run [--verbose]]")
 	fmt.Fprintln(output, "  coding-plan-usage validate --config config.yaml")
 }
