@@ -3,7 +3,9 @@ package accounts
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"sync"
@@ -23,6 +25,34 @@ const (
 	volcConsoleURL  = "https://console.volcengine.com/finance/invoices"
 	zhipuConsoleURL = "https://bigmodel.cn/finance-center/bill/invoice/list"
 )
+
+// selectionScript 由 CSP 按哈希放行，因此不能包含模板语法或注释。
+const selectionScript = `
+    (() => {
+      const all = document.getElementById("select-all");
+      const boxes = [...document.querySelectorAll('input[name="account"]')];
+      const sync = () => {
+        const count = boxes.filter((box) => box.checked).length;
+        all.checked = count === boxes.length;
+        all.indeterminate = count > 0 && count < boxes.length;
+      };
+      all.addEventListener("change", () => {
+        boxes.forEach((box) => { box.checked = all.checked; });
+        sync();
+      });
+      document.getElementById("invert").addEventListener("click", () => {
+        boxes.forEach((box) => { box.checked = !box.checked; });
+        sync();
+      });
+      boxes.forEach((box) => box.addEventListener("change", sync));
+      window.addEventListener("pageshow", sync);
+    })();
+  `
+
+var selectionScriptSource = func() string {
+	sum := sha256.Sum256([]byte(selectionScript))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}()
 
 const invoiceTemplates = `{{define "invoice-head"}}<!doctype html>
 <html lang="zh-CN">
@@ -47,8 +77,10 @@ const invoiceTemplates = `{{define "invoice-head"}}<!doctype html>
     </dl>
     <form method="post" action="/accounts/invoice">
       <input type="hidden" name="token" value="{{.Token}}">
-      <table>
-        <thead><tr><th>账号</th><th>抬头与税号</th><th>接收邮箱</th><th>开票项目</th><th class="amount">金额</th></tr></thead>
+      <table{{if .Ready}} class="selectable"{{end}}>
+        <thead><tr><th>
+          {{- if .Ready}}<span class="pick"><label class="pick"><input type="checkbox" id="select-all" checked> 全选</label><button type="button" id="invert" class="invert">反选</button></span>
+          {{- else}}账号{{end}}</th><th>抬头与税号</th><th>接收邮箱</th><th>开票项目</th><th class="amount">金额</th></tr></thead>
         <tbody>
         {{- range .Rows}}
           <tr>
@@ -74,6 +106,9 @@ const invoiceTemplates = `{{define "invoice-head"}}<!doctype html>
     </form>
     </article>
   </main>
+  {{- if .Ready}}
+  <script>` + selectionScript + `</script>
+  {{- end}}
 </body>
 </html>
 {{end}}
@@ -228,6 +263,7 @@ func (handler *Handler) previewInvoices(writer http.ResponseWriter, request *htt
 	}
 	result.Token = hex.EncodeToString(random)
 	state.token, state.drafts, state.expiresAt = result.Token, drafts, handler.now().Add(previewLifetime)
+	writer.Header().Set("Content-Security-Policy", contentSecurityPolicy+"; script-src "+selectionScriptSource)
 	handler.render(writer, http.StatusOK, "invoice-preview", result)
 }
 

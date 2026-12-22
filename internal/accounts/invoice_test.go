@@ -2,6 +2,8 @@ package accounts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
@@ -162,5 +164,23 @@ func TestInvoiceRequiresAuthentication(t *testing.T) {
 	browser.handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, InvoicePath, nil))
 	if response.Code != http.StatusUnauthorized || len(invoicer.submissions) != 0 {
 		t.Fatalf("status = %d", response.Code)
+	}
+}
+
+func TestInvoicePreviewAllowsOnlyItsSelectionScript(t *testing.T) {
+	browser := newInvoiceBrowser(t, &fakeInvoicer{})
+	request := httptest.NewRequest(http.MethodGet, InvoicePath, nil)
+	request.SetBasicAuth("admin", "test-password")
+	response := httptest.NewRecorder()
+	browser.handler.ServeHTTP(response, request)
+	body := response.Body.String()
+	scripts := regexp.MustCompile(`(?s)<script>(.*?)</script>`).FindAllStringSubmatch(body, -1)
+	if len(scripts) != 1 || !strings.Contains(body, `id="select-all"`) || !strings.Contains(body, `type="button" id="invert"`) {
+		t.Fatalf("selection controls are missing:\n%s", body)
+	}
+	sum := sha256.Sum256([]byte(scripts[0][1]))
+	want := "; script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if got := response.Header().Get("Content-Security-Policy"); !strings.HasSuffix(got, want) {
+		t.Fatalf("Content-Security-Policy = %q, want suffix %q", got, want)
 	}
 }

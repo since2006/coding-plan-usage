@@ -66,6 +66,8 @@ const styleTemplate = `{{define "style"}}    :root {
     .notice { margin: 16px 0; padding: 10px 14px; border-radius: 8px; background: var(--quote); }
     .consent { display: flex; gap: 8px; align-items: baseline; margin: 20px 0 16px; }
     .pick { display: inline-flex; gap: 8px; align-items: baseline; }
+    button.invert { padding: 0 8px; border-color: var(--border); background: none; color: var(--accent); font-size: 13px; font-weight: 500; }
+    button.invert:hover { background: var(--quote); }
     .wrap { white-space: normal; overflow-wrap: anywhere; }
     .muted { color: var(--muted); font-size: 14px; }
     .warn { color: var(--warn); font-weight: 600; }
@@ -80,7 +82,9 @@ const styleTemplate = `{{define "style"}}    :root {
     .amount { text-align: right; }
     @media (max-width: 760px) {
       main { width: 100%; margin: 0; padding: 20px; border: 0; border-radius: 0; box-shadow: none; }
-      thead { display: none; }
+      thead, .selectable th:not(:first-child) { display: none; }
+      .selectable thead, .selectable th { display: block; }
+      .selectable th { padding: 0; border: 0; }
       table, tbody, tr, td { display: block; }
       tr { padding: 12px 0; border-bottom: 1px solid var(--border); }
       td, .amount { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; border: 0; text-align: right; }
