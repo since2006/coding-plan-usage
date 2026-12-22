@@ -28,19 +28,33 @@ const (
 var ErrNoSubscription = errors.New("未发现有效的智谱 GLM Coding Plan 订阅")
 
 type Client struct {
-	endpoint    *url.URL
-	httpClient  *http.Client
-	sleep       func(context.Context, time.Duration) error
-	maxAttempts int
+	endpoint     *url.URL
+	planEndpoint *url.URL
+	httpClient   *http.Client
+	sleep        func(context.Context, time.Duration) error
+	maxAttempts  int
 }
 
 type ClientOption func(*Client)
 
+// WithEndpoint sends every request to the given endpoint.
 func WithEndpoint(endpoint string) ClientOption {
 	return func(client *Client) {
 		parsed, err := url.Parse(endpoint)
 		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
 			client.endpoint = parsed
+			client.planEndpoint = parsed
+		}
+	}
+}
+
+// WithPlanEndpoint overrides only the subscription endpoint; apply it after
+// WithEndpoint.
+func WithPlanEndpoint(endpoint string) ClientOption {
+	return func(client *Client) {
+		parsed, err := url.Parse(endpoint)
+		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			client.planEndpoint = parsed
 		}
 	}
 }
@@ -71,8 +85,10 @@ func WithMaxAttempts(attempts int) ClientOption {
 
 func NewClient(options ...ClientOption) *Client {
 	endpoint, _ := url.Parse(defaultEndpoint)
+	planEndpoint, _ := url.Parse(defaultPlanEndpoint)
 	client := &Client{
-		endpoint: endpoint,
+		endpoint:     endpoint,
+		planEndpoint: planEndpoint,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
@@ -86,27 +102,48 @@ func NewClient(options ...ClientOption) *Client {
 }
 
 func (client *Client) GetCodingPlanUsage(ctx context.Context, apiKey string) (model.Usage, error) {
+	raw, err := client.get(ctx, client.endpoint, apiKey)
+	if err != nil {
+		return model.Usage{}, err
+	}
+	data, err := decodeQuotaResponse(raw)
+	if err != nil {
+		return model.Usage{}, err
+	}
+	periods := normalizeLimits(data.Limits)
+	if len(periods) == 0 {
+		return model.Usage{}, ErrNoSubscription
+	}
+	return model.Usage{
+		Status:  strings.TrimSpace(data.Level),
+		Periods: periods,
+	}, nil
+}
+
+// get sends an authenticated request, retrying transient failures, and returns
+// the raw body of a successful response.
+func (client *Client) get(ctx context.Context, endpoint *url.URL, apiKey string) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= client.maxAttempts; attempt++ {
-		usage, retryable, err := client.getOnce(ctx, apiKey)
+		raw, retryable, err := client.getOnce(ctx, endpoint, apiKey)
 		if err == nil {
-			return usage, nil
+			return raw, nil
 		}
 		lastErr = err
 		if !retryable || attempt == client.maxAttempts {
 			break
 		}
 		if err := client.sleep(ctx, time.Duration(1<<(attempt-1))*500*time.Millisecond); err != nil {
-			return model.Usage{}, err
+			return nil, err
 		}
 	}
-	return model.Usage{}, lastErr
+	return nil, lastErr
 }
 
-func (client *Client) getOnce(ctx context.Context, apiKey string) (model.Usage, bool, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.endpoint.String(), nil)
+func (client *Client) getOnce(ctx context.Context, endpoint *url.URL, apiKey string) ([]byte, bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return model.Usage{}, false, fmt.Errorf("构造智谱请求: %w", err)
+		return nil, false, fmt.Errorf("构造智谱请求: %w", err)
 	}
 	request.Header.Set("Authorization", apiKey)
 	request.Header.Set("Accept", "application/json, text/plain, */*")
@@ -116,39 +153,28 @@ func (client *Client) getOnce(ctx context.Context, apiKey string) (model.Usage, 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return model.Usage{}, false, ctx.Err()
+			return nil, false, ctx.Err()
 		}
-		return model.Usage{}, true, fmt.Errorf("请求智谱接口: %w", err)
+		return nil, true, fmt.Errorf("请求智谱接口: %w", err)
 	}
 	defer response.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return model.Usage{}, true, fmt.Errorf("读取智谱响应: %w", err)
+		return nil, true, fmt.Errorf("读取智谱响应: %w", err)
 	}
 	if len(raw) > maxResponseBytes {
-		return model.Usage{}, false, errors.New("智谱响应超过 1 MiB 限制")
+		return nil, false, errors.New("智谱响应超过 1 MiB 限制")
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		apiErr := decodeHTTPError(response.StatusCode, raw)
 		retryable := response.StatusCode == http.StatusRequestTimeout ||
 			response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError
-		return model.Usage{}, retryable, apiErr
+		return nil, retryable, apiErr
 	}
 
-	data, err := decodeQuotaResponse(raw)
-	if err != nil {
-		return model.Usage{}, false, err
-	}
-	periods := normalizeLimits(data.Limits)
-	if len(periods) == 0 {
-		return model.Usage{}, false, ErrNoSubscription
-	}
-	return model.Usage{
-		Status:  strings.TrimSpace(data.Level),
-		Periods: periods,
-	}, false, nil
+	return raw, false, nil
 }
 
 type quotaResponse struct {
@@ -207,16 +233,24 @@ func (number *flexibleNumber) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func decodeQuotaResponse(raw []byte) (quotaData, error) {
+func decodeEnvelope(raw []byte) (quotaResponse, error) {
 	var envelope quotaResponse
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return quotaData{}, fmt.Errorf("解析智谱响应 JSON: %w", err)
+		return quotaResponse{}, fmt.Errorf("解析智谱响应 JSON: %w", err)
 	}
 	if envelope.Success != nil && !*envelope.Success {
-		return quotaData{}, responseAPIError(envelope)
+		return quotaResponse{}, responseAPIError(envelope)
 	}
 	if envelope.Code.Valid && envelope.Code.Value != 0 && envelope.Code.Value != http.StatusOK {
-		return quotaData{}, responseAPIError(envelope)
+		return quotaResponse{}, responseAPIError(envelope)
+	}
+	return envelope, nil
+}
+
+func decodeQuotaResponse(raw []byte) (quotaData, error) {
+	envelope, err := decodeEnvelope(raw)
+	if err != nil {
+		return quotaData{}, err
 	}
 
 	encodedData := bytes.TrimSpace(envelope.Data)

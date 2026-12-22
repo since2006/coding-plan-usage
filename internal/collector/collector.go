@@ -25,6 +25,7 @@ type VolcUsageClient interface {
 
 type ZhipuUsageClient interface {
 	GetCodingPlanUsage(ctx context.Context, apiKey string) (model.Usage, error)
+	GetCodingPlan(ctx context.Context, apiKey string) (*model.Plan, error)
 }
 
 type Collector struct {
@@ -132,19 +133,24 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 				Periods:     usage.Periods,
 				CollectedAt: collectedAt,
 			}
-			if provider == config.ProviderVolcengine {
-				collector.attachPlan(ctx, account, &results[index])
-			}
+			collector.attachPlan(ctx, provider, account, &results[index])
 		}()
 	}
 	waitGroup.Wait()
 	return results
 }
 
-func (collector *Collector) attachPlan(ctx context.Context, account config.Account, result *model.AccountUsage) {
+func (collector *Collector) attachPlan(ctx context.Context, provider string, account config.Account, result *model.AccountUsage) {
 	ctx, cancel := context.WithTimeout(ctx, planQueryTimeout)
 	defer cancel()
-	plan, err := collector.volcClient.GetCodingPlan(ctx, account.AccessKeyID, account.SecretAccessKey)
+	var plan *model.Plan
+	var err error
+	switch provider {
+	case config.ProviderVolcengine:
+		plan, err = collector.volcClient.GetCodingPlan(ctx, account.AccessKeyID, account.SecretAccessKey)
+	case config.ProviderZhipu:
+		plan, err = collector.zhipuClient.GetCodingPlan(ctx, account.APIKey)
+	}
 	if err != nil {
 		result.PlanError = redactError(err.Error(), account)
 		return

@@ -44,12 +44,24 @@ func (client *fakeUsageClient) GetCodingPlan(ctx context.Context, _, _ string) (
 }
 
 type fakeZhipuUsageClient struct {
-	calls atomic.Int32
+	usage     *model.Usage
+	plan      *model.Plan
+	planErr   error
+	planCalls atomic.Int32
+	calls     atomic.Int32
 }
 
 func (client *fakeZhipuUsageClient) GetCodingPlanUsage(_ context.Context, apiKey string) (model.Usage, error) {
 	client.calls.Add(1)
+	if client.usage != nil {
+		return *client.usage, nil
+	}
 	return model.Usage{}, errors.New("invalid api key " + apiKey)
+}
+
+func (client *fakeZhipuUsageClient) GetCodingPlan(context.Context, string) (*model.Plan, error) {
+	client.planCalls.Add(1)
+	return client.plan, client.planErr
 }
 
 func TestCollectorLimitsConcurrencyAndRedactsCredentials(t *testing.T) {
@@ -114,5 +126,26 @@ func TestCollectorKeepsUsageWhenPlanQueryFails(t *testing.T) {
 	}
 	if result.PlanError != "AccessDenied for *** with ***" {
 		t.Fatalf("plan error = %q", result.PlanError)
+	}
+}
+
+func TestCollectorAttachesZhipuPlan(t *testing.T) {
+	accounts := []config.Account{{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "my-key"}}
+	client := &fakeZhipuUsageClient{usage: &model.Usage{Status: "max"}, plan: &model.Plan{Tier: "Max"}}
+	result := New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())[0]
+	if result.Plan == nil || result.Plan.Tier != "Max" || result.PlanError != "" {
+		t.Fatalf("result = %+v", result)
+	}
+
+	client = &fakeZhipuUsageClient{usage: &model.Usage{Status: "max"}, planErr: errors.New("denied for my-key")}
+	result = New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())[0]
+	if result.Error != "" || result.Status != "max" || result.PlanError != "denied for ***" {
+		t.Fatalf("result = %+v", result)
+	}
+
+	client = &fakeZhipuUsageClient{}
+	New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())
+	if got := client.planCalls.Load(); got != 0 {
+		t.Fatalf("plan calls after failed usage query = %d, want 0", got)
 	}
 }

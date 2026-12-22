@@ -5,7 +5,7 @@
 ## 功能
 
 - 火山 AK/SK + Signature V4（HMAC-SHA256）调用 `GetCodingPlanUsage`
-- 通过 `GetPersonalPlan` 查询火山个人版套餐的档位、到期日期和自动续费状态，临近到期且未开自动续费时提示
+- 查询火山个人版（`GetPersonalPlan`）和智谱套餐的档位、到期日期和自动续费状态，临近到期且未开自动续费时提示
 - 智谱 Coding Plan API Key 查询 5 小时和每周额度，兼容 `TOKENS_LIMIT` 与积分制 `CREDIT_LIMIT`
 - 同一进程可混合监控火山和智谱账号
 - 最多 5 个账号并发查询，单账号失败不影响整体汇总
@@ -86,7 +86,7 @@ GET /usage
 
 `schedule.daily_at` 必须是 `"HH:MM"` 时刻列表，使用 24 小时制；列表不能为空，时刻不能重复。
 
-火山账号还会显示套餐到期日期（按 `schedule.timezone` 换算）：详情视图始终在用量后附上，如 `Pro · 2027-01-15 到期（自动续费）`；日报、预警和简洁视图只在 7 天内到期或已到期、且未开自动续费时提示，如 `套餐 2027-01-15 到期，未开自动续费 (4d 15h 0m)`。套餐信息查询失败只会记录一条警告日志并省略到期日期，不影响用量汇总。智谱账号暂不显示到期日期。
+火山和智谱账号还会显示套餐到期日期（按 `schedule.timezone` 换算）：详情视图始终在用量后附上，如 `Pro · 2027-01-15 到期（自动续费）`；日报、预警和简洁视图只在 7 天内到期或已到期、且未开自动续费时提示，如 `套餐 2027-01-15 到期，未开自动续费 (4d 15h 0m)`。套餐信息查询失败只会记录一条警告日志并省略到期日期，不影响用量汇总。智谱的到期日期取自当前周期的下次续费日；所用的订阅接口 `/api/biz/subscription/list` 未见于官方公开文档，将来可能变化。
 
 相对状态路径以配置文件所在目录为基准。`config.yaml` 同时包含平台凭证、机器人 webhook、回调 Token 和加密密钥，已经加入 `.gitignore`，仍应限制为仅运行用户可读。
 
@@ -116,7 +116,7 @@ go build -o coding-plan-usage ./cmd/coding-plan-usage
 ./coding-plan-usage once --config config.yaml --dry-run
 ```
 
-追加 `--verbose` 可预览详情视图（内容与 `/usage?verbose=1` 一致），显示每个窗口的重置剩余时间和火山套餐到期日期；该参数只能与 `--dry-run` 同时使用：
+追加 `--verbose` 可预览详情视图（内容与 `/usage?verbose=1` 一致），显示每个窗口的重置剩余时间和套餐到期日期；该参数只能与 `--dry-run` 同时使用：
 
 ```bash
 ./coding-plan-usage once --config config.yaml --dry-run --verbose

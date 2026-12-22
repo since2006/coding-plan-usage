@@ -104,6 +104,10 @@ func TestEndToEndCollectZhipuCreditQuotaAndPush(t *testing.T) {
 			http.Error(writer, "bad authorization", http.StatusUnauthorized)
 			return
 		}
+		if request.URL.Path == "/plan" {
+			fmt.Fprint(writer, `{"code":200,"success":true,"data":[{"productName":"GLM Coding Pro","status":"VALID","autoRenew":0,"nextRenewTime":"2026-08-27","valid":"2026-08-27 10:00:00-2026-09-27 10:00:00","inCurrentPeriod":true}]}`)
+			return
+		}
 		fmt.Fprint(writer, `{"code":200,"success":true,"data":{"level":"pro","limits":[
           {"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":95,"nextResetTime":1787600000000},
           {"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":10,"nextResetTime":1788000000000},
@@ -127,7 +131,7 @@ func TestEndToEndCollectZhipuCreditQuotaAndPush(t *testing.T) {
 	}))
 	defer webhookServer.Close()
 
-	zhipuClient := zhipu.NewClient(zhipu.WithEndpoint(apiServer.URL), zhipu.WithMaxAttempts(1))
+	zhipuClient := zhipu.NewClient(zhipu.WithEndpoint(apiServer.URL), zhipu.WithPlanEndpoint(apiServer.URL+"/plan"), zhipu.WithMaxAttempts(1))
 	usageCollector := collector.New(
 		[]config.Account{{Name: "zhipu-account", Provider: config.ProviderZhipu, APIKey: "zhipu-key"}},
 		nil,
@@ -154,7 +158,7 @@ func TestEndToEndCollectZhipuCreditQuotaAndPush(t *testing.T) {
 	if !outcome.Sent || outcome.Kind != report.KindAlert {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if !strings.Contains(pushed, "zhipu-account") || !strings.Contains(pushed, "95.0%") {
+	if !strings.Contains(pushed, "zhipu-account") || !strings.Contains(pushed, "95.0%") || !strings.Contains(pushed, "套餐 2026-08-27 到期，未开自动续费") {
 		t.Fatalf("pushed message = %s", pushed)
 	}
 	if len(outcome.Usages[0].Periods) != 2 || strings.Contains(pushed, "20.0%") || strings.Contains(pushed, "MCP") {
