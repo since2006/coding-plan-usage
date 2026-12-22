@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	accountspage "coding-plan-usage/internal/accounts"
 	"coding-plan-usage/internal/app"
 	"coding-plan-usage/internal/config"
 	"coding-plan-usage/internal/model"
@@ -30,8 +31,9 @@ func TestWeComBotServerExposesStatusPage(t *testing.T) {
 			Token:          "BotToken123",
 			EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
 		}}},
-		status: counter,
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		details: staticDetails,
+		status:  counter,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	handler, server, err := runtime.newWeComBotServer()
@@ -75,9 +77,10 @@ func TestWeComBotServerExposesUsagePage(t *testing.T) {
 			Token:          "BotToken123",
 			EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
 		}}},
-		runner: runner,
-		status: counter,
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		runner:  runner,
+		details: staticDetails,
+		status:  counter,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	handler, server, err := runtime.newWeComBotServer()
@@ -112,6 +115,12 @@ func TestWeComBotServerExposesUsagePage(t *testing.T) {
 	if got := counter.Snapshot().ActiveQueries; got != 2 {
 		t.Fatalf("active queries = %d, want 2", got)
 	}
+
+	response = httptest.NewRecorder()
+	server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, accountspage.Path, nil))
+	if body := response.Body.String(); response.Code != http.StatusUnauthorized || strings.Contains(body, "account-a") {
+		t.Fatalf("accounts status = %d, body = %q", response.Code, body)
+	}
 }
 
 func TestOnceModeSelectsPreview(t *testing.T) {
@@ -135,6 +144,10 @@ func TestOnceRejectsVerboseWithoutDryRun(t *testing.T) {
 	if got := run([]string{"once", "--config", "does-not-exist.yaml", "--verbose"}); got != 2 {
 		t.Fatalf("exit code = %d, want 2", got)
 	}
+}
+
+func staticDetails(context.Context) []model.AccountDetail {
+	return []model.AccountDetail{{Account: "account-a", Invoice: &model.Invoice{AvailableCents: 29980}}}
 }
 
 type staticCollector struct {

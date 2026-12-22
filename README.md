@@ -5,7 +5,7 @@
 ## 功能
 
 - 火山 AK/SK + Signature V4（HMAC-SHA256）调用 `GetCodingPlanUsage`
-- 查询火山个人版（`GetPersonalPlan`）和智谱套餐的档位、到期日期和自动续费状态，临近到期且未开自动续费时提示
+- 查询火山个人版（`GetPersonalPlan`）和智谱套餐的档位、到期日期和自动续费状态，并在 `/accounts` 页面连同火山可开票金额一起展示；临近到期且未开自动续费时提示
 - 智谱 Coding Plan API Key 查询 5 小时和每周额度，兼容 `TOKENS_LIMIT` 与积分制 `CREDIT_LIMIT`
 - 同一进程可混合监控火山和智谱账号
 - 最多 5 个账号并发查询，单账号失败不影响整体汇总
@@ -76,21 +76,26 @@ state:
 GET/POST /api/v1/vendor/wecom/bot/callback
 GET /status
 GET /usage
+GET /accounts
 ```
 
 在企业微信智能机器人管理页选择“使用 URL 回调”，公网 URL 填写 `https://你的域名/api/v1/vendor/wecom/bot/callback`，Token 和 EncodingAESKey 必须与配置一致。服务会完成 GET 验证、POST 验签与解密；用户发送消息后，回调先快速返回，再通过企业微信提供的一次性 `response_url` 异步回复最新用量。重复的 `msgid` 在两小时内只处理一次。公网 HTTPS、域名证书和反向代理由部署环境提供。
 
 状态页复用 `wecom.bot.listen_address`，返回便于查看和采集的纯文本：`alerts_today` 是当天成功发出的阈值预警批次数，`active_queries_today` 是去重后实际启动的主动查询次数。“当天”按 `schedule.timezone` 计算并在跨日后自动归零。统计只保存在进程内存中，因此服务重启后会从 0 开始；它适合运行状态观测，不作为审计数据。
 
-`GET /usage` 会实时查询各账号并返回适配桌面端、移动端和系统深浅色模式的 HTML 用量汇总；`GET /usage?format=markdown` 可获取原始 Markdown。追加 `verbose=1`（也接受 `true`，或只写 `?verbose`）会切换为详情视图：每个窗口的用量后都附上距下次重置的剩余时长（不再只限于超过预警阈值的窗口），如 `5 小时 1.9% (3h 15m)，周 49.1% (13h 20m)，月 49.0% (1d 13h 20m)`，HTML 页面中剩余时长以较小的浅色字体显示，例如 `GET /usage?verbose=1` 或 `GET /usage?format=markdown&verbose=1`。查询不发送群通知，也不修改预警去重状态；每次有效调用会计入 `active_queries_today`。生产环境建议只允许内网或受信任且具有访问控制的反向代理访问 `/status` 和 `/usage`，尤其不要将包含账号名称与用量的 `/usage` 直接暴露到公网。
+`GET /usage` 会实时查询各账号并返回适配桌面端、移动端和系统深浅色模式的 HTML 用量汇总；`GET /usage?format=markdown` 可获取原始 Markdown。追加 `verbose=1`（也接受 `true`，或只写 `?verbose`）会切换为详情视图：每个窗口的用量后都附上距下次重置的剩余时长（不再只限于超过预警阈值的窗口），如 `5 小时 1.9% (3h 15m)，周 49.1% (13h 20m)，月 49.0% (1d 13h 20m)`，HTML 页面中剩余时长以较小的浅色字体显示，例如 `GET /usage?verbose=1` 或 `GET /usage?format=markdown&verbose=1`。查询不发送群通知，也不修改预警去重状态；每次有效调用会计入 `active_queries_today`。生产环境建议只允许内网或受信任且具有访问控制的反向代理访问 `/status`、`/usage` 和 `/accounts`，尤其不要将包含账号名称与用量的 `/usage` 直接暴露到公网。
 
 `schedule.daily_at` 必须是 `"HH:MM"` 时刻列表，使用 24 小时制；列表不能为空，时刻不能重复。
 
-火山和智谱账号还会显示套餐到期日期（按 `schedule.timezone` 换算）：详情视图始终在用量后附上，如 `Pro · 2027-01-15 到期（自动续费）`；日报、预警和简洁视图只在 7 天内到期或已到期、且未开自动续费时提示，如 `套餐 2027-01-15 到期，未开自动续费 (4d 15h 0m)`。套餐信息查询失败只会记录一条警告日志并省略到期日期，不影响用量汇总。智谱的到期日期取自当前周期的下次续费日；所用的订阅接口 `/api/biz/subscription/list` 未见于官方公开文档，将来可能变化。
+`GET /accounts` 会实时查询并以表格列出每个账号的套餐档位、到期日期（按 `schedule.timezone` 换算）、剩余天数和自动续费状态，以及火山账号的可开票金额与已开票金额，按到期先后排序。某一项查询失败时只在对应单元格显示“查询失败”，原因写入日志。页面只读，不会提交开票申请，也不计入 `active_queries_today`。该页面包含财务信息，使用 HTTP Basic Auth 保护：用户名为 `admin`，代码中只保存密码的 SHA-256（`internal/accounts/handler.go` 的 `authPasswordHash`）。更换密码时用足够长的随机串，执行 `printf '%s' '新密码' | shasum -a 256` 后替换该值并重新部署。Basic Auth 不加密传输，公网访问必须经过 HTTPS。
+
+日报、预警和 `/usage` 不再显示常规到期日期，只在套餐 7 天内到期或已到期、且未开自动续费时提示，如 `套餐 2027-01-15 到期，未开自动续费 (4d 15h 0m)`；查询失败只记录警告日志，不影响用量汇总。
+
+智谱的到期日期取自当前周期的下次续费日。智谱订阅接口 `/api/biz/subscription/list` 和火山开票接口 `GetInvoiceAccount`（服务 `bill_volcano_engine`）均未见于官方公开文档，将来可能变化。
 
 相对状态路径以配置文件所在目录为基准。`config.yaml` 同时包含平台凭证、机器人 webhook、回调 Token 和加密密钥，已经加入 `.gitignore`，仍应限制为仅运行用户可读。
 
-每组 AK/SK 必须属于要查询的火山账号，并具备方舟用量查询权限；要显示到期日期，还需允许调用 `GetPersonalPlan`。推理使用的 `ark-...` API Key 不能替代控制面 AK/SK。
+每组 AK/SK 必须属于要查询的火山账号，并具备方舟用量查询权限；要显示到期日期，还需允许调用 `GetPersonalPlan`；要显示开票金额，还需费用中心的查询权限。推理使用的 `ark-...` API Key 不能替代控制面 AK/SK。
 
 智谱必须使用 GLM Coding Plan API Key。智谱官方用量查询插件目前明确以个人版套餐为主；团队版 Key 的返回结构和附加请求头没有在公开接口中形成稳定约定，应先使用 `once --dry-run` 验证。
 
@@ -116,7 +121,7 @@ go build -o coding-plan-usage ./cmd/coding-plan-usage
 ./coding-plan-usage once --config config.yaml --dry-run
 ```
 
-追加 `--verbose` 可预览详情视图（内容与 `/usage?verbose=1` 一致），显示每个窗口的重置剩余时间和套餐到期日期；该参数只能与 `--dry-run` 同时使用：
+追加 `--verbose` 可预览详情视图（内容与 `/usage?verbose=1` 一致），显示每个窗口的重置剩余时间；该参数只能与 `--dry-run` 同时使用：
 
 ```bash
 ./coding-plan-usage once --config config.yaml --dry-run --verbose

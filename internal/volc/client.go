@@ -114,7 +114,7 @@ func (client *Client) GetCodingPlanUsage(ctx context.Context, accessKeyID, secre
 	query.Set("Action", defaultAction)
 	query.Set("Region", defaultRegion)
 	query.Set("Version", defaultVersion)
-	raw, err := client.call(ctx, client.endpoint, query, []byte{}, newCredentials(accessKeyID, secretAccessKey))
+	raw, err := client.call(ctx, http.MethodPost, client.endpoint, query, []byte{}, newCredentials(accessKeyID, secretAccessKey))
 	if err != nil {
 		return model.Usage{}, err
 	}
@@ -132,10 +132,10 @@ func newCredentials(accessKeyID, secretAccessKey string) Credentials {
 
 // call sends a signed OpenAPI request, retrying transient failures, and returns
 // the raw body of a successful response.
-func (client *Client) call(ctx context.Context, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, error) {
+func (client *Client) call(ctx context.Context, method string, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= client.maxAttempts; attempt++ {
-		raw, retryable, err := client.callOnce(ctx, endpoint, query, body, credentials)
+		raw, retryable, err := client.callOnce(ctx, method, endpoint, query, body, credentials)
 		if err == nil {
 			return raw, nil
 		}
@@ -150,11 +150,11 @@ func (client *Client) call(ctx context.Context, endpoint *url.URL, query url.Val
 	return nil, lastErr
 }
 
-func (client *Client) callOnce(ctx context.Context, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, bool, error) {
+func (client *Client) callOnce(ctx context.Context, method string, endpoint *url.URL, query url.Values, body []byte, credentials Credentials) ([]byte, bool, error) {
 	requestURL := *endpoint
 	requestURL.RawQuery = query.Encode()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, requestURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, false, fmt.Errorf("构造火山请求: %w", err)
 	}

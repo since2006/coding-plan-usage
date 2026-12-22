@@ -20,12 +20,41 @@ type Period struct {
 	ResetAt        *time.Time
 }
 
+const (
+	PlanStatusExpired = "Expired"
+	// PlanExpiryNotice is how long before its end a plan counts as expiring soon.
+	PlanExpiryNotice = 7 * 24 * time.Hour
+)
+
 // Plan describes the purchased subscription behind an account.
 type Plan struct {
 	Tier      string
 	Status    string
 	EndAt     time.Time
 	AutoRenew bool
+}
+
+// Invoice summarizes how much of an account's spending can still be invoiced.
+// Amounts are in cents (分) so that totals stay exact.
+type Invoice struct {
+	AvailableCents int64
+	IssuedCents    int64
+	FrozenCents    int64
+	InProgress     bool
+}
+
+// AccountDetail holds the slowly changing account data shown on the accounts
+// page. Plan and Invoice are looked up independently: either may be nil, with
+// the matching error set when its lookup failed.
+type AccountDetail struct {
+	Account  string
+	Provider string
+
+	Plan      *Plan
+	PlanError string
+
+	Invoice      *Invoice
+	InvoiceError string
 }
 
 // Usage is a provider-neutral Coding Plan quota snapshot.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -26,7 +27,7 @@ func (client *Client) GetCodingPlan(ctx context.Context, accessKeyID, secretAcce
 	query := url.Values{}
 	query.Set("Action", planAction)
 	query.Set("Version", defaultVersion)
-	raw, err := client.call(ctx, client.planEndpoint, query, []byte(planRequestBody), newCredentials(accessKeyID, secretAccessKey))
+	raw, err := client.call(ctx, http.MethodPost, client.planEndpoint, query, []byte(planRequestBody), newCredentials(accessKeyID, secretAccessKey))
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.Code == planNotFoundCode {

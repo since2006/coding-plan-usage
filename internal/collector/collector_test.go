@@ -12,11 +12,12 @@ import (
 )
 
 type fakeUsageClient struct {
-	plan      *model.Plan
-	planErr   error
-	planCalls atomic.Int32
-	active    atomic.Int32
-	maxActive atomic.Int32
+	plan       *model.Plan
+	planErr    error
+	planCalls  atomic.Int32
+	invoiceErr error
+	active     atomic.Int32
+	maxActive  atomic.Int32
 }
 
 func (client *fakeUsageClient) GetCodingPlanUsage(_ context.Context, accessKeyID, secretAccessKey string) (model.Usage, error) {
@@ -41,6 +42,13 @@ func (client *fakeUsageClient) GetCodingPlan(ctx context.Context, _, _ string) (
 		return nil, errors.New("plan query must have its own deadline")
 	}
 	return client.plan, client.planErr
+}
+
+func (client *fakeUsageClient) GetInvoice(context.Context, string, string) (*model.Invoice, error) {
+	if client.invoiceErr != nil {
+		return nil, client.invoiceErr
+	}
+	return &model.Invoice{AvailableCents: 29980}, nil
 }
 
 type fakeZhipuUsageClient struct {
@@ -147,5 +155,30 @@ func TestCollectorAttachesZhipuPlan(t *testing.T) {
 	New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())
 	if got := client.planCalls.Load(); got != 0 {
 		t.Fatalf("plan calls after failed usage query = %d, want 0", got)
+	}
+}
+
+func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
+	accounts := []config.Account{
+		{Name: "volc", AccessKeyID: "my-ak", SecretAccessKey: "my-sk"},
+		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "my-key"},
+	}
+	volcClient := &fakeUsageClient{planErr: errors.New("plan denied for my-ak")}
+	zhipuClient := &fakeZhipuUsageClient{plan: &model.Plan{Tier: "Max"}}
+	details := New(accounts, volcClient, WithZhipuClient(zhipuClient)).CollectDetails(context.Background())
+	if got := details[0]; got.Account != "volc" || got.Provider != config.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
+		t.Fatalf("volc detail = %+v", got)
+	}
+	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice != nil || got.InvoiceError != "" {
+		t.Fatalf("zhipu detail = %+v", got)
+	}
+	if zhipuClient.calls.Load() != 0 || volcClient.maxActive.Load() != 0 {
+		t.Fatal("details must not query usage")
+	}
+
+	volcClient = &fakeUsageClient{plan: &model.Plan{Tier: "Pro"}, invoiceErr: errors.New("invoice denied for my-sk")}
+	detail := New(accounts[:1], volcClient).CollectDetails(context.Background())[0]
+	if detail.Plan == nil || detail.Invoice != nil || detail.InvoiceError != "invoice denied for ***" {
+		t.Fatalf("detail = %+v", detail)
 	}
 }

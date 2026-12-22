@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	accountspage "coding-plan-usage/internal/accounts"
 	"coding-plan-usage/internal/app"
 	"coding-plan-usage/internal/collector"
 	"coding-plan-usage/internal/config"
@@ -94,7 +95,7 @@ func runDaemon(arguments []string) int {
 	var botServerDone chan error
 	if botServer != nil {
 		botServerDone = make(chan error, 1)
-		runtime.logger.Info("企业微信智能机器人回调服务已启动", "listen_address", botServer.Addr, "callback_path", wecom.BotCallbackPath, "status_path", statuspage.Path, "usage_path", usagepage.Path)
+		runtime.logger.Info("企业微信智能机器人回调服务已启动", "listen_address", botServer.Addr, "callback_path", wecom.BotCallbackPath, "status_path", statuspage.Path, "usage_path", usagepage.Path, "accounts_path", accountspage.Path)
 		go func() {
 			err := botServer.ListenAndServe()
 			if errors.Is(err, http.ErrServerClosed) {
@@ -175,7 +176,7 @@ func runOnce(arguments []string) int {
 	flags.SetOutput(os.Stderr)
 	configPath := flags.String("config", "config.yaml", "YAML 配置文件路径")
 	dryRun := flags.Bool("dry-run", false, "只查询并预览，不调用 webhook、不写状态")
-	verbose := flags.Bool("verbose", false, "预览详情视图：每个窗口的重置剩余时间和套餐到期日期，需与 --dry-run 同时使用")
+	verbose := flags.Bool("verbose", false, "预览详情视图：每个窗口都显示重置剩余时间，需与 --dry-run 同时使用")
 	if err := flags.Parse(arguments); err != nil {
 		return 2
 	}
@@ -249,10 +250,11 @@ func runValidate(arguments []string) int {
 }
 
 type applicationRuntime struct {
-	config config.Config
-	runner *app.Runner
-	status *statuspage.Counter
-	logger *slog.Logger
+	config  config.Config
+	runner  *app.Runner
+	details accountspage.Query
+	status  *statuspage.Counter
+	logger  *slog.Logger
 }
 
 func buildRuntime(configPath string) (*applicationRuntime, error) {
@@ -292,10 +294,11 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 		return nil, err
 	}
 	return &applicationRuntime{
-		config: cfg,
-		runner: runner,
-		status: statusCounter,
-		logger: logger,
+		config:  cfg,
+		runner:  runner,
+		details: usageCollector.CollectDetails,
+		status:  statusCounter,
+		logger:  logger,
 	}, nil
 }
 
@@ -320,6 +323,10 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	if err != nil {
 		return nil, nil, err
 	}
+	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.config.Location, runtime.logger, nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	botQuery := func(ctx context.Context) (string, error) {
 		return query(ctx, false)
 	}
@@ -331,6 +338,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	mux.Handle(wecom.BotCallbackPath, handler)
 	mux.Handle(statuspage.Path, runtime.status)
 	mux.Handle(usagepage.Path, usageHandler)
+	mux.Handle(accountspage.Path, accountsHandler)
 	server := &http.Server{
 		Addr:              bot.ListenAddress,
 		Handler:           mux,

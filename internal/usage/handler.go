@@ -67,6 +67,7 @@ const pageTemplate = `<!doctype html>
     }
     nav {
       display: flex;
+      flex-wrap: wrap;
       justify-content: flex-end;
       gap: 10px;
       margin-bottom: 12px;
@@ -113,10 +114,12 @@ const pageTemplate = `<!doctype html>
       <a href="/usage?verbose=1">刷新</a>
       <a href="/usage">简洁视图</a>
       <a href="/usage?format=markdown&amp;verbose=1">查看 Markdown</a>
+      <a href="/accounts">到期与开票</a>
       {{- else}}
       <a href="/usage">刷新</a>
       <a href="/usage?verbose=1">查看详情</a>
       <a href="/usage?format=markdown">查看 Markdown</a>
+      <a href="/accounts">到期与开票</a>
       {{- end}}
     </nav>
     <article>{{.Content}}</article>

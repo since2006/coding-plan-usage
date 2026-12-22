@@ -21,6 +21,7 @@ const (
 type VolcUsageClient interface {
 	GetCodingPlanUsage(ctx context.Context, accessKeyID, secretAccessKey string) (model.Usage, error)
 	GetCodingPlan(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Plan, error)
+	GetInvoice(ctx context.Context, accessKeyID, secretAccessKey string) (*model.Invoice, error)
 }
 
 type ZhipuUsageClient interface {
@@ -133,29 +134,31 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 				Periods:     usage.Periods,
 				CollectedAt: collectedAt,
 			}
-			collector.attachPlan(ctx, provider, account, &results[index])
+			results[index].Plan, results[index].PlanError = collector.lookupPlan(ctx, provider, account)
 		}()
 	}
 	waitGroup.Wait()
 	return results
 }
 
-func (collector *Collector) attachPlan(ctx context.Context, provider string, account config.Account, result *model.AccountUsage) {
+// lookupPlan returns the plan, or a redacted message when the lookup failed.
+func (collector *Collector) lookupPlan(ctx context.Context, provider string, account config.Account) (*model.Plan, string) {
 	ctx, cancel := context.WithTimeout(ctx, planQueryTimeout)
 	defer cancel()
 	var plan *model.Plan
 	var err error
-	switch provider {
-	case config.ProviderVolcengine:
+	switch {
+	case provider == config.ProviderVolcengine && collector.volcClient != nil:
 		plan, err = collector.volcClient.GetCodingPlan(ctx, account.AccessKeyID, account.SecretAccessKey)
-	case config.ProviderZhipu:
+	case provider == config.ProviderZhipu && collector.zhipuClient != nil:
 		plan, err = collector.zhipuClient.GetCodingPlan(ctx, account.APIKey)
+	default:
+		err = fmt.Errorf("账号平台 %q 没有可用的客户端", provider)
 	}
 	if err != nil {
-		result.PlanError = redactError(err.Error(), account)
-		return
+		return nil, redactError(err.Error(), account)
 	}
-	result.Plan = plan
+	return plan, ""
 }
 
 func redactError(message string, account config.Account) string {
