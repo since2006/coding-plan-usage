@@ -31,6 +31,11 @@ type AlertRecorder interface {
 	RecordAlert()
 }
 
+// UsageRecorder keeps the history that trends are computed from.
+type UsageRecorder interface {
+	RecordUsage(ctx context.Context, sampledAt time.Time, usages []model.AccountUsage) error
+}
+
 type Runner struct {
 	collector  Collector
 	sender     Sender
@@ -43,6 +48,7 @@ type Runner struct {
 	dailyTimes []DailyTime
 	now        func() time.Time
 	stats      AlertRecorder
+	history    UsageRecorder
 
 	mutex sync.Mutex
 }
@@ -52,6 +58,8 @@ type RunnerConfig struct {
 	Threshold  float64
 	DailyTimes []DailyTime
 	Stats      AlertRecorder
+	// History 可以为空，此时不保存历史用量。
+	History UsageRecorder
 }
 
 type DailyTime struct {
@@ -119,6 +127,7 @@ func NewRunner(
 		dailyTimes: dailyTimes,
 		now:        now,
 		stats:      configuration.Stats,
+		history:    configuration.History,
 	}, nil
 }
 
@@ -138,6 +147,13 @@ func (runner *Runner) Execute(ctx context.Context, mode ExecuteMode) (Outcome, e
 		}
 		if usage.PlanError != "" {
 			runner.logger.Warn("套餐到期时间查询失败，不影响用量汇总", "account", usage.Account, "error", usage.PlanError)
+		}
+	}
+
+	// 只记录定时轮询，保证采样间隔均匀；先于推送写入，推送失败也不丢数据。
+	if mode == ModePoll && runner.history != nil {
+		if err := runner.history.RecordUsage(ctx, now, usages); err != nil {
+			runner.logger.Error("保存历史用量失败，不影响通知", "error", err)
 		}
 	}
 

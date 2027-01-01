@@ -4,6 +4,7 @@ package accounts
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -39,6 +40,9 @@ const pageTemplate = `{{define "accounts"}}<!doctype html>
     <nav aria-label="页面操作">
       <a href="/accounts">刷新</a>
       <a href="/usage">用量汇总</a>
+      {{- if .CanChatGPT}}
+      <a href="/accounts/chatgpt">ChatGPT 账号</a>
+      {{- end}}
       {{- if .CanInvoice}}
       <a class="primary" href="/accounts/invoice">一键开票</a>
       {{- end}}
@@ -83,7 +87,7 @@ const pageTemplate = `{{define "accounts"}}<!doctype html>
 </html>
 {{end}}`
 
-var templates = template.Must(template.New("").Parse(styleTemplate + pageTemplate + invoiceTemplates))
+var templates = template.Must(template.New("").Parse(styleTemplate + pageTemplate + invoiceTemplates + chatGPTTemplates))
 
 // Query returns the current details of every configured account.
 type Query func(ctx context.Context) []model.AccountDetail
@@ -102,10 +106,23 @@ type Handler struct {
 	passwordHash string
 	invoicer     Invoicer
 	invoicing    invoicingState
+
+	// chatGPT 为空时不提供 ChatGPT 授权页面。
+	chatGPT ChatGPTManager
+	// formToken 每次启动随机生成，写在本站表单里用来识别伪造的提交。
+	formToken string
+}
+
+type Option func(*Handler)
+
+// WithChatGPT enables the page that authorizes ChatGPT accounts.
+func WithChatGPT(manager ChatGPTManager) Option {
+	return func(handler *Handler) { handler.chatGPT = manager }
 }
 
 type page struct {
 	CanInvoice      bool
+	CanChatGPT      bool
 	GeneratedAt     string
 	TotalAvailable  string
 	InvoiceFailures int
@@ -126,7 +143,7 @@ type row struct {
 }
 
 // NewHandler serves the accounts page. A nil invoicer disables invoicing.
-func NewHandler(query Query, invoicer Invoicer, location *time.Location, logger *slog.Logger, now func() time.Time) (*Handler, error) {
+func NewHandler(query Query, invoicer Invoicer, location *time.Location, logger *slog.Logger, now func() time.Time, options ...Option) (*Handler, error) {
 	if query == nil {
 		return nil, errors.New("账号信息查询函数不能为空")
 	}
@@ -139,7 +156,11 @@ func NewHandler(query Query, invoicer Invoicer, location *time.Location, logger 
 	if now == nil {
 		now = time.Now
 	}
-	return &Handler{query: query, invoicer: invoicer, location: location, logger: logger, now: now, passwordHash: authPasswordHash}, nil
+	handler := &Handler{query: query, invoicer: invoicer, location: location, logger: logger, now: now, passwordHash: authPasswordHash, formToken: rand.Text()}
+	for _, option := range options {
+		option(handler)
+	}
+	return handler, nil
 }
 
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -151,6 +172,10 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	if request.URL.Path == InvoicePath && handler.invoicer != nil {
 		handler.serveInvoice(writer, request)
+		return
+	}
+	if request.URL.Path == ChatGPTPath && handler.chatGPT != nil {
+		handler.serveChatGPT(writer, request)
 		return
 	}
 	if request.URL.Path != Path {
@@ -213,7 +238,7 @@ func (handler *Handler) buildPage(details []model.AccountDetail) page {
 		return leftPlan.EndAt.Before(rightPlan.EndAt)
 	})
 
-	result := page{CanInvoice: handler.invoicer != nil, GeneratedAt: now.Format("2006-01-02 15:04:05 MST"), NextExpiry: "—"}
+	result := page{CanInvoice: handler.invoicer != nil, CanChatGPT: handler.chatGPT != nil, GeneratedAt: now.Format("2006-01-02 15:04:05 MST"), NextExpiry: "—"}
 	var totalCents int64
 	for _, detail := range details {
 		current := row{Account: detail.Account, PlanFailed: detail.PlanError != "", InvoiceFailed: detail.InvoiceError != ""}

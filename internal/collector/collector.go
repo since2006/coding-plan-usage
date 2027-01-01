@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,10 +35,18 @@ type ZhipuUsageClient interface {
 	SubmitInvoice(ctx context.Context, apiKey string, confirmed model.InvoiceDraft) error
 }
 
+// ChatGPTUsageClient owns its accounts: they are authorized on a web page while
+// the service is running, so the list is read again for every collection.
+type ChatGPTUsageClient interface {
+	AccountNames(ctx context.Context) ([]string, error)
+	GetCodingPlanUsage(ctx context.Context, name string) (model.Usage, error)
+}
+
 type Collector struct {
 	accounts       []config.Account
 	volcClient     VolcUsageClient
 	zhipuClient    ZhipuUsageClient
+	chatGPTClient  ChatGPTUsageClient
 	maxConcurrency int
 	now            func() time.Time
 }
@@ -55,6 +64,12 @@ func WithMaxConcurrency(maxConcurrency int) Option {
 func WithZhipuClient(client ZhipuUsageClient) Option {
 	return func(collector *Collector) {
 		collector.zhipuClient = client
+	}
+}
+
+func WithChatGPTClient(client ChatGPTUsageClient) Option {
+	return func(collector *Collector) {
+		collector.chatGPTClient = client
 	}
 }
 
@@ -79,13 +94,35 @@ func New(accounts []config.Account, volcClient VolcUsageClient, options ...Optio
 	return collector
 }
 
+// Collect queries the configured accounts, followed by the ChatGPT accounts.
 func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
-	results := make([]model.AccountUsage, len(collector.accounts))
+	accounts := collector.accounts
+	var chatGPTFailure []model.AccountUsage
+	if collector.chatGPTClient != nil {
+		names, err := collector.chatGPTClient.AccountNames(ctx)
+		if err != nil {
+			chatGPTFailure = []model.AccountUsage{{
+				Account:     "ChatGPT",
+				Provider:    config.ProviderChatGPT,
+				CollectedAt: collector.now(),
+				Error:       err.Error(),
+			}}
+		}
+		accounts = slices.Clone(accounts)
+		for _, name := range names {
+			accounts = append(accounts, config.Account{Name: name, Provider: config.ProviderChatGPT})
+		}
+	}
+	return append(collector.collectUsage(ctx, accounts), chatGPTFailure...)
+}
+
+func (collector *Collector) collectUsage(ctx context.Context, accounts []config.Account) []model.AccountUsage {
+	results := make([]model.AccountUsage, len(accounts))
 	semaphore := make(chan struct{}, collector.maxConcurrency)
 	var waitGroup sync.WaitGroup
 
-	for index, account := range collector.accounts {
-		index, account := index, account
+	for index, account := range accounts {
+		provider := providerOf(account)
 		waitGroup.Add(1)
 		go func() {
 			defer waitGroup.Done()
@@ -95,6 +132,7 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 			case <-ctx.Done():
 				results[index] = model.AccountUsage{
 					Account:     account.Name,
+					Provider:    provider,
 					CollectedAt: collector.now(),
 					Error:       ctx.Err().Error(),
 				}
@@ -104,10 +142,6 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 			collectedAt := collector.now()
 			var usage model.Usage
 			var err error
-			provider := account.Provider
-			if provider == "" {
-				provider = config.ProviderVolcengine
-			}
 			switch provider {
 			case config.ProviderVolcengine:
 				if collector.volcClient == nil {
@@ -121,12 +155,15 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 				} else {
 					usage, err = collector.zhipuClient.GetCodingPlanUsage(ctx, account.APIKey)
 				}
+			case config.ProviderChatGPT:
+				usage, err = collector.chatGPTClient.GetCodingPlanUsage(ctx, account.Name)
 			default:
 				err = fmt.Errorf("不支持的账号平台 %q", provider)
 			}
 			if err != nil {
 				results[index] = model.AccountUsage{
 					Account:     account.Name,
+					Provider:    provider,
 					CollectedAt: collectedAt,
 					Error:       redactError(err.Error(), account),
 				}
@@ -134,12 +171,15 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 			}
 			results[index] = model.AccountUsage{
 				Account:     account.Name,
+				Provider:    provider,
 				Status:      usage.Status,
 				UpdatedAt:   usage.UpdatedAt,
 				Periods:     usage.Periods,
 				CollectedAt: collectedAt,
 			}
-			results[index].Plan, results[index].PlanError = collector.lookupPlan(ctx, provider, account)
+			if provider != config.ProviderChatGPT { // ChatGPT 不提供到期日期
+				results[index].Plan, results[index].PlanError = collector.lookupPlan(ctx, provider, account)
+			}
 		}()
 	}
 	waitGroup.Wait()

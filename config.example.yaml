@@ -36,3 +36,14 @@ alert:
 
 state:
   file: ./data/state.json
+
+# 可选：历史用量和 ChatGPT 凭证的 SQLite 数据库，省略时使用 state.file 同目录下的 usage.db。
+# database:
+#   file: ./data/usage.db
+
+# 可选：监控 ChatGPT（Codex）额度。账号在 /accounts/chatgpt 页面授权添加，需要同时启用 wecom.bot。
+# chatgpt:
+#   # 用 openssl rand -base64 32 生成；更换后需要重新授权所有 ChatGPT 账号。
+#   encryption_key: REPLACE_WITH_BASE64_OF_32_RANDOM_BYTES
+#   # 可选：只用于 ChatGPT 请求，支持 http、https、socks5、socks5h。
+#   proxy_url: socks5h://127.0.0.1:1080

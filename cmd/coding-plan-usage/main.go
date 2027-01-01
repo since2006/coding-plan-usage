@@ -9,14 +9,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	accountspage "coding-plan-usage/internal/accounts"
 	"coding-plan-usage/internal/app"
+	"coding-plan-usage/internal/chatgpt"
 	"coding-plan-usage/internal/collector"
 	"coding-plan-usage/internal/config"
+	"coding-plan-usage/internal/database"
 	"coding-plan-usage/internal/feishu"
 	"coding-plan-usage/internal/notify"
 	"coding-plan-usage/internal/report"
@@ -72,6 +75,7 @@ func runDaemon(arguments []string) int {
 		fmt.Fprintf(os.Stderr, "启动失败：%v\n", err)
 		return 1
 	}
+	defer runtime.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -195,6 +199,7 @@ func runOnce(arguments []string) int {
 		fmt.Fprintf(os.Stderr, "启动失败：%v\n", err)
 		return 1
 	}
+	defer runtime.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	outcome, err := runtime.runner.Execute(ctx, mode)
@@ -254,8 +259,41 @@ type applicationRuntime struct {
 	runner   *app.Runner
 	details  accountspage.Query
 	invoicer accountspage.Invoicer
-	status   *statuspage.Counter
-	logger   *slog.Logger
+	database *database.DB
+	// chatGPT 为空表示没有配置 chatgpt.encryption_key。
+	chatGPT *chatgpt.Manager
+	status  *statuspage.Counter
+	logger  *slog.Logger
+}
+
+func (runtime *applicationRuntime) close() {
+	if err := runtime.database.Close(); err != nil {
+		runtime.logger.Warn("关闭数据库失败", "error", err)
+	}
+}
+
+// openChatGPT returns nil when ChatGPT is not configured.
+func openChatGPT(ctx context.Context, cfg config.Config, db *database.DB, logger *slog.Logger) (*chatgpt.Manager, error) {
+	if !cfg.ChatGPT.Enabled() {
+		return nil, nil
+	}
+	names := make([]string, len(cfg.Accounts))
+	for index, account := range cfg.Accounts {
+		names[index] = account.Name
+	}
+	authorized, err := db.ChatGPTAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, account := range authorized {
+		if slices.Contains(names, account.Name) {
+			return nil, fmt.Errorf("配置文件里的账号名称 %q 与已授权的 ChatGPT 账号重复，请修改配置", account.Name)
+		}
+	}
+	if proxy := cfg.ChatGPT.Proxy; proxy != nil {
+		logger.Info("ChatGPT 请求使用代理", "scheme", proxy.Scheme, "address", proxy.Host)
+	}
+	return chatgpt.NewManager(chatgpt.NewClient(cfg.ChatGPT.Proxy), db, names, logger), nil
 }
 
 func buildRuntime(configPath string) (*applicationRuntime, error) {
@@ -267,9 +305,28 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 	cfg := result.Config
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	db, err := database.Open(context.Background(), cfg.Database.File, cfg.ChatGPT.Key)
+	if err != nil {
+		return nil, err
+	}
+	built := false
+	defer func() {
+		if !built {
+			_ = db.Close()
+		}
+	}()
+	chatGPT, err := openChatGPT(context.Background(), cfg, db, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	volcClient := volc.NewClient()
 	zhipuClient := zhipu.NewClient()
-	usageCollector := collector.New(cfg.Accounts, volcClient, collector.WithZhipuClient(zhipuClient))
+	collectorOptions := []collector.Option{collector.WithZhipuClient(zhipuClient)}
+	if chatGPT != nil {
+		collectorOptions = append(collectorOptions, collector.WithChatGPTClient(chatGPT))
+	}
+	usageCollector := collector.New(cfg.Accounts, volcClient, collectorOptions...)
 	renderer := report.NewRenderer(cfg.Location, cfg.Alert.ThresholdPercent)
 	targets := make([]notify.Target, 0, 2)
 	if cfg.WeCom.WebhookURL != "" {
@@ -290,15 +347,19 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 		Threshold:  cfg.Alert.ThresholdPercent,
 		DailyTimes: dailyTimes,
 		Stats:      statusCounter,
+		History:    db,
 	}, usageCollector, sender, renderer, store, logger, time.Now)
 	if err != nil {
 		return nil, err
 	}
+	built = true
 	return &applicationRuntime{
 		config:   cfg,
 		runner:   runner,
 		details:  usageCollector.CollectDetails,
 		invoicer: usageCollector,
+		database: db,
+		chatGPT:  chatGPT,
 		status:   statusCounter,
 		logger:   logger,
 	}, nil
@@ -325,7 +386,11 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	if err != nil {
 		return nil, nil, err
 	}
-	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.invoicer, runtime.config.Location, runtime.logger, nil)
+	var accountsOptions []accountspage.Option
+	if runtime.chatGPT != nil {
+		accountsOptions = append(accountsOptions, accountspage.WithChatGPT(runtime.chatGPT))
+	}
+	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.invoicer, runtime.config.Location, runtime.logger, nil, accountsOptions...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -342,6 +407,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	mux.Handle(usagepage.Path, usageHandler)
 	mux.Handle(accountspage.Path, accountsHandler)
 	mux.Handle(accountspage.InvoicePath, accountsHandler)
+	mux.Handle(accountspage.ChatGPTPath, accountsHandler)
 	server := &http.Server{
 		Addr:              bot.ListenAddress,
 		Handler:           mux,

@@ -65,3 +65,28 @@ func TestAlertDedupByResetWindowAndNoResetRearm(t *testing.T) {
 		t.Fatalf("alerts after no-reset rearm = %+v", alerts)
 	}
 }
+
+func TestAlertDedupToleratesResetDrift(t *testing.T) {
+	now := time.Date(2026, 8, 24, 9, 0, 0, 0, time.UTC)
+	reset := now.Add(3 * time.Hour)
+	value := New()
+	usageAt := func(account, level string, resetAt time.Time) []model.AccountUsage {
+		return []model.AccountUsage{{Account: account, Periods: []model.Period{{Level: level, Percent: 95, ResetTimestamp: resetAt.Unix()}}}}
+	}
+	MarkHighPeriods(&value, usageAt("a", model.LevelSession, reset), 90, now)
+	for _, test := range []struct {
+		name   string
+		usages []model.AccountUsage
+		want   int
+	}{
+		{"later by seconds", usageAt("a", model.LevelSession, reset.Add(3*time.Second)), 0},
+		{"earlier by seconds", usageAt("a", model.LevelSession, reset.Add(-3*time.Second)), 0},
+		{"next window", usageAt("a", model.LevelSession, reset.Add(5*time.Hour)), 1},
+		{"other level", usageAt("a", model.LevelWeekly, reset.Add(time.Second)), 1},
+		{"other account", usageAt("b", model.LevelSession, reset.Add(time.Second)), 1},
+	} {
+		if got := len(NewHighPeriods(value, test.usages, 90)); got != test.want {
+			t.Errorf("%s: new alerts = %d, want %d", test.name, got, test.want)
+		}
+	}
+}

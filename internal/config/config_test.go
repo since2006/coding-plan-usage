@@ -292,6 +292,71 @@ func writeConfig(t *testing.T, path, content string) {
 	}
 }
 
+const testEncryptionKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+func TestLoadDatabaseAndChatGPT(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.yaml")
+	load := func(extra string) (LoadResult, error) {
+		t.Helper()
+		writeConfig(t, path, validConfig+extra)
+		return Load(path)
+	}
+
+	// 旧配置不需要修改：数据库默认放在状态文件旁边，ChatGPT 保持关闭。
+	result, err := load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := result.Config.Database.File, filepath.Join(directory, "data/usage.db"); got != want || result.Config.ChatGPT.Enabled() {
+		t.Fatalf("Database.File = %q, want %q, chatgpt = %t", got, want, result.Config.ChatGPT.Enabled())
+	}
+
+	result, err = load("database:\n  file: history/a.db\nchatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5h://user:p%40ss@127.0.0.1:1080\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatGPT := result.Config.ChatGPT
+	password, _ := chatGPT.Proxy.User.Password()
+	if got, want := result.Config.Database.File, filepath.Join(directory, "history/a.db"); got != want || !chatGPT.Enabled() || chatGPT.Proxy.Scheme != "socks5h" || password != "p@ss" {
+		t.Fatalf("Database.File = %q, chatgpt = %+v", got, chatGPT)
+	}
+	if warnings := strings.Join(result.Warnings, "\n"); !strings.Contains(warnings, "wecom.bot") {
+		t.Fatalf("warnings = %q", warnings)
+	}
+
+	for _, scheme := range []string{"http", "https", "socks5"} {
+		if _, err := load("chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: " + scheme + "://127.0.0.1:1080\n"); err != nil {
+			t.Errorf("%s proxy: %v", scheme, err)
+		}
+	}
+	for name, test := range map[string]struct{ extra, want string }{
+		"short key":         {"chatgpt:\n  encryption_key: c2hvcnQ=\n", "encryption_key"},
+		"proxy without key": {"chatgpt:\n  proxy_url: socks5://127.0.0.1:1080\n", "encryption_key"},
+		"unknown scheme":    {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socket5m://u:hidden@127.0.0.1:1080\n", "socks5h"},
+		"missing port":      {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5://u:hidden@127.0.0.1\n", "端口"},
+		"unescaped":         {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5://u:hidden%zz@127.0.0.1:1080\n", "URL 编码"},
+		"same file":         {"database:\n  file: data/state.json\n", "同一个文件"},
+	} {
+		if _, err := load(test.extra); err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "hidden") {
+			t.Errorf("%s: error = %v, want %q", name, err, test.want)
+		}
+	}
+}
+
+func TestLoadAllowsOnlyChatGPTAccountsButNotInYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	chatGPT := "chatgpt:\n  encryption_key: " + testEncryptionKey + "\n"
+	writeConfig(t, path, "version: 1\n"+configTail+chatGPT)
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	writeConfig(t, path, "version: 1\naccounts:\n  - name: gpt\n    provider: chatgpt\n"+configTail+chatGPT)
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "/accounts/chatgpt") {
+		t.Fatalf("Load() error = %v", err)
+	}
+}
+
 const validConfig = `version: 1
 accounts:
   - name: account-a

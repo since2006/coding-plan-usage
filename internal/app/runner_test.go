@@ -406,3 +406,41 @@ func newTestRunner(t *testing.T, location *time.Location, now *time.Time, collec
 	}
 	return runner
 }
+
+type fakeHistory struct {
+	samples []time.Time
+	err     error
+}
+
+func (history *fakeHistory) RecordUsage(_ context.Context, sampledAt time.Time, usages []model.AccountUsage) error {
+	if len(usages) == 1 {
+		history.samples = append(history.samples, sampledAt)
+	}
+	return history.err
+}
+
+func TestRunnerRecordsHistoryOnlyForPolls(t *testing.T) {
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	history := &fakeHistory{}
+	sender := &fakeSender{}
+	runner := newTestRunner(t, time.UTC, &now, &fakeCollector{usages: []model.AccountUsage{{Account: "a"}}}, sender, &memoryStore{value: persist.New()})
+	runner.history = history
+	for _, mode := range []ExecuteMode{ModeDryRun, ModeDryRunVerbose, ModeOnce} {
+		if _, err := runner.Execute(context.Background(), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(history.samples) != 0 {
+		t.Fatalf("samples = %v, want none", history.samples)
+	}
+
+	// 推送失败时历史用量已经保存；保存历史失败时仍然推送。
+	sender.err = errors.New("webhook down")
+	if _, err := runner.Execute(context.Background(), ModePoll); err == nil || len(history.samples) != 1 || !history.samples[0].Equal(now) {
+		t.Fatalf("samples = %v, err = %v", history.samples, err)
+	}
+	sender.err, history.err = nil, errors.New("disk full")
+	if outcome, err := runner.Execute(context.Background(), ModePoll); err != nil || !outcome.Sent {
+		t.Fatalf("outcome = %+v, err = %v", outcome, err)
+	}
+}

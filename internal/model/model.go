@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -9,6 +10,17 @@ const (
 	LevelWeekly  = "weekly"
 	LevelMonthly = "monthly"
 )
+
+var levelLabels = map[string]string{
+	LevelSession: "5 小时",
+	LevelWeekly:  "周",
+	LevelMonthly: "月",
+}
+
+// LevelLabel is the name of a quota window shown to people.
+func LevelLabel(level string) string { return levelLabels[level] }
+
+func FormatPercent(percent float64) string { return fmt.Sprintf("%.1f%%", percent) }
 
 var CanonicalLevels = []string{LevelSession, LevelWeekly, LevelMonthly}
 
@@ -67,6 +79,7 @@ type Usage struct {
 // AccountUsage is the normalized snapshot for one configured account.
 type AccountUsage struct {
 	Account     string
+	Provider    string
 	Status      string
 	UpdatedAt   *time.Time
 	Periods     []Period

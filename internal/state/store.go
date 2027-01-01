@@ -16,6 +16,10 @@ import (
 
 const CurrentVersion = 1
 
+// resetDrift 是同一窗口的重置时间在多次查询之间允许的偏差。ChatGPT 返回的时间会有
+// 几秒的漂移，而最短的窗口也有 5 小时，因此不会把两个窗口当成同一个。
+const resetDrift = 10 * time.Minute
+
 type State struct {
 	Version       int                    `json:"version"`
 	LastDailySlot string                 `json:"last_daily_slot,omitempty"`
@@ -121,8 +125,7 @@ func NewHighPeriods(value State, usages []model.AccountUsage, threshold float64)
 			if period.Percent <= threshold {
 				continue
 			}
-			key := AlertKey(usage.Account, period)
-			if _, exists := value.Alerts[key]; exists {
+			if alreadyNotified(value, usage.Account, period) {
 				continue
 			}
 			records = append(records, AlertRecord{
@@ -133,6 +136,25 @@ func NewHighPeriods(value State, usages []model.AccountUsage, threshold float64)
 		}
 	}
 	return records
+}
+
+func alreadyNotified(value State, account string, period model.Period) bool {
+	if _, exists := value.Alerts[AlertKey(account, period)]; exists {
+		return true
+	}
+	if period.ResetTimestamp <= 0 {
+		return false
+	}
+	for _, record := range value.Alerts {
+		if record.Account != account || record.Level != period.Level || record.ResetTimestamp <= 0 {
+			continue
+		}
+		drift := time.Duration(record.ResetTimestamp-period.ResetTimestamp) * time.Second
+		if drift.Abs() <= resetDrift {
+			return true
+		}
+	}
+	return false
 }
 
 func MarkHighPeriods(value *State, usages []model.AccountUsage, threshold float64, notifiedAt time.Time) {

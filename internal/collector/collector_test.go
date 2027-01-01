@@ -252,3 +252,50 @@ func TestInvoicingCoversOnlySelectedAccounts(t *testing.T) {
 		t.Fatalf("results = %+v", got)
 	}
 }
+
+type fakeChatGPTClient struct {
+	names   []string
+	listErr error
+}
+
+func (client fakeChatGPTClient) AccountNames(context.Context) ([]string, error) {
+	return client.names, client.listErr
+}
+
+func (client fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, name string) (model.Usage, error) {
+	if name == "expired" {
+		return model.Usage{}, errors.New("需要重新授权")
+	}
+	return model.Usage{Status: "plus"}, nil
+}
+
+func TestCollectorAppendsAuthorizedChatGPTAccounts(t *testing.T) {
+	accounts := []config.Account{{Name: "volc", AccessKeyID: "ak", SecretAccessKey: "sk"}}
+	client := &fakeChatGPTClient{names: []string{"gpt", "expired"}}
+	volcClient := &fakeUsageClient{}
+	collector := New(accounts, volcClient, WithChatGPTClient(client))
+	summary := func() []string {
+		var lines []string
+		for _, usage := range collector.Collect(context.Background()) {
+			lines = append(lines, usage.Provider+"|"+usage.Account+"|"+usage.Status+"|"+usage.Error+"|"+usage.PlanError)
+		}
+		return lines
+	}
+	want := []string{"volcengine|volc|Running||", "chatgpt|gpt|plus||", "chatgpt|expired||需要重新授权|"}
+	if got := summary(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("results = %q", got)
+	}
+	// 运行期间在页面上增删账号后，下一次查询立即生效。
+	client.names = nil
+	if got := summary(); !reflect.DeepEqual(got, want[:1]) {
+		t.Fatalf("results = %q", got)
+	}
+	client.listErr = errors.New("database is locked")
+	if got := summary(); !reflect.DeepEqual(got, []string{want[0], "chatgpt|ChatGPT||database is locked|"}) {
+		t.Fatalf("results = %q", got)
+	}
+	// ChatGPT 没有到期日期和发票，不出现在账号信息和开票里。
+	if details := collector.CollectDetails(context.Background()); len(details) != 1 {
+		t.Fatalf("details = %+v", details)
+	}
+}

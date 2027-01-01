@@ -16,12 +16,6 @@ const (
 	chunkSafetyLimit   = 3900
 )
 
-var periodLabels = map[string]string{
-	model.LevelSession: "5 小时",
-	model.LevelWeekly:  "周",
-	model.LevelMonthly: "月",
-}
-
 type Kind string
 
 const (
@@ -200,7 +194,7 @@ func (renderer *Renderer) accountEntry(usage model.AccountUsage, generatedAt tim
 		if !exists {
 			continue
 		}
-		periodSummary := periodLabels[level] + " " + renderer.formatPercent(period.Percent)
+		periodSummary := model.LevelLabel(level) + " " + renderer.formatPercent(period.Percent)
 		if period.ResetAt != nil && (verbose || period.Percent > renderer.threshold) {
 			// 单个星号渲染为斜体，用量页面会将其显示为更小、更淡的辅助信息。
 			periodSummary += " *(" + formatRemainingTime(period.ResetAt.Sub(generatedAt)) + ")*"
@@ -236,7 +230,7 @@ func (renderer *Renderer) planReminder(plan *model.Plan, generatedAt time.Time) 
 }
 
 func (renderer *Renderer) formatPercent(percent float64) string {
-	percentage := fmt.Sprintf("%.1f%%", percent)
+	percentage := model.FormatPercent(percent)
 	if percent > renderer.threshold {
 		return "**" + percentage + "**"
 	}

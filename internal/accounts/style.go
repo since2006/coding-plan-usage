@@ -61,8 +61,26 @@ const styleTemplate = `{{define "style"}}    :root {
     }
     nav a.primary:hover, button:hover { background: var(--button-hover); }
     button { padding: 9px 20px; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
-    a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    article a { color: var(--accent); }
+    a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    article a, ol a, .actions a { color: var(--accent); }
+    h2 { margin: 32px 0 12px; font-size: 20px; line-height: 1.4; }
+    ol { padding-left: 22px; }
+    li { margin: 8px 0; }
+    .spaced { margin-top: 20px; }
+    .stack { display: grid; gap: 10px; max-width: 640px; justify-items: start; }
+    .stack input[type="text"], .stack textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--background);
+      color: var(--text);
+      font: inherit;
+    }
+    .stack textarea { font-size: 14px; overflow-wrap: anywhere; resize: vertical; }
+    .actions { display: inline-flex; gap: 14px; align-items: center; }
+    button.secondary { padding: 3px 10px; border-color: var(--border); background: none; color: var(--accent); font-size: 14px; font-weight: 500; }
+    button.secondary:hover { background: var(--quote); }
     .notice { margin: 16px 0; padding: 10px 14px; border-radius: 8px; background: var(--quote); }
     .consent { display: flex; gap: 8px; align-items: baseline; margin: 20px 0 16px; }
     .pick { display: inline-flex; gap: 8px; align-items: baseline; }

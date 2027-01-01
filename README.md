@@ -1,13 +1,15 @@
 # Coding Plan 多平台用量监控
 
-定时查询多个火山方舟和智谱 GLM Coding Plan 账号的额度快照，并通过企业微信群机器人、飞书群自定义机器人发送汇总。程序统一展示 `session/5小时`、`weekly` 和模型 `monthly` 额度的已用百分比；只有周期严格超过 `alert.threshold_percent` 时才在该周期用量后显示距重置剩余时间（如 `5 小时 95.2% (42m)`、`月 100.0% (15d 8h 30m)`），并且只展示每个账号实际返回的周期。
+定时查询多个火山方舟、智谱 GLM Coding Plan 和 ChatGPT（Codex）账号的额度快照，并通过企业微信群机器人、飞书群自定义机器人发送汇总。程序统一展示 `session/5小时`、`weekly` 和模型 `monthly` 额度的已用百分比；只有周期严格超过 `alert.threshold_percent` 时才在该周期用量后显示距重置剩余时间（如 `5 小时 95.2% (42m)`、`月 100.0% (15d 8h 30m)`），并且只展示每个账号实际返回的周期。
 
 ## 功能
 
 - 火山 AK/SK + Signature V4（HMAC-SHA256）调用 `GetCodingPlanUsage`
 - 查询火山个人版（`GetPersonalPlan`）和智谱套餐的档位、到期日期和自动续费状态，并在 `/accounts` 页面连同火山可开票金额一起展示；临近到期且未开自动续费时提示
 - 智谱 Coding Plan API Key 查询 5 小时和每周额度，兼容 `TOKENS_LIMIT` 与积分制 `CREDIT_LIMIT`
-- 同一进程可混合监控火山和智谱账号
+- 在网页上授权多个 ChatGPT 账号，查询 Codex 的 5 小时和每周额度；凭证加密保存并自动刷新，支持 HTTP 和 SOCKS5 代理
+- 同一进程可混合监控火山、智谱和 ChatGPT 账号
+- 每次定时轮询的用量写入 SQLite，供以后做趋势分析
 - 最多 5 个账号并发查询，单账号失败不影响整体汇总
 - 默认每 10 分钟检查，可配置每天多个固定日报时刻
 - 任一账号的一个或多个周期严格大于 90% 时，只发送一次整体提醒和统一账号摘要
@@ -64,6 +66,15 @@ alert:
 
 state:
   file: ./data/state.json
+
+# 可选，省略时使用 state.file 同目录下的 usage.db
+database:
+  file: ./data/usage.db
+
+# 可选，需要监控 ChatGPT 账号时配置
+chatgpt:
+  encryption_key: 用 openssl rand -base64 32 生成
+  proxy_url: socks5h://127.0.0.1:1080
 ```
 
 `provider` 支持 `volcengine` 和 `zhipu`；为兼容旧配置，省略时默认为 `volcengine`。火山账号必须配置 `access_key_id` 与 `secret_access_key`，智谱账号只配置 `api_key`。
@@ -78,6 +89,7 @@ GET /status
 GET /usage
 GET /accounts
 GET/POST /accounts/invoice
+GET/POST /accounts/chatgpt
 ```
 
 在企业微信智能机器人管理页选择“使用 URL 回调”，公网 URL 填写 `https://你的域名/api/v1/vendor/wecom/bot/callback`，Token 和 EncodingAESKey 必须与配置一致。服务会完成 GET 验证、POST 验签与解密；用户发送消息后，回调先快速返回，再通过企业微信提供的一次性 `response_url` 异步回复最新用量。重复的 `msgid` 在两小时内只处理一次。公网 HTTPS、域名证书和反向代理由部署环境提供。
@@ -100,7 +112,30 @@ GET/POST /accounts/invoice
 
 智谱的到期日期取自当前周期的下次续费日。智谱的 `/api/biz/subscription/list`、`/api/finance/invoice/*` 和火山费用中心的开票接口（服务 `bill_volcano_engine`）均未见于官方公开文档，将来可能变化。
 
-相对状态路径以配置文件所在目录为基准。`config.yaml` 同时包含平台凭证、机器人 webhook、回调 Token 和加密密钥，已经加入 `.gitignore`，仍应限制为仅运行用户可读。
+### ChatGPT 账号
+
+OpenAI 没有公开的订阅用量接口，这里使用开源 Codex CLI 的登录方式和用量接口（`chatgpt.com/backend-api/wham/usage`），将来可能变化。只能查到 Codex 额度，不包含网页聊天的消息次数，也没有到期日期和发票。
+
+1. 配置 `chatgpt.encryption_key` 并重启。页面依赖 `wecom.bot` 启动的 HTTP 服务，与 `/accounts` 使用同一个 Basic Auth。
+2. 打开 `/accounts/chatgpt`，填写账号名称，生成授权链接并登录要监控的 ChatGPT 账号。
+3. 授权后浏览器会跳到打不开的 `http://localhost:1455/auth/callback?code=...`，把整条地址粘贴回页面提交。回调地址由 Codex 的客户端标识限定，不能改成自己的域名。
+
+- `chatgpt.proxy_url` 只对 ChatGPT 请求生效，支持 `http`、`https`、`socks5` 和 `socks5h`。两种 SOCKS5 写法效果相同，域名都由代理端解析。用户名或密码含特殊字符时需要 URL 编码，例如 `@` 写成 `%40`。代理不可用时查询直接失败，不会改为直连。
+- 授权得到的凭证可以使用该账号的 Codex，不是只读权限。凭证用 AES-256-GCM 加密后写入数据库，密钥只在 `config.yaml` 里；更换或丢失密钥后需要逐个重新授权。
+- 凭证会在到期前自动刷新。每次刷新都会作废旧的 refresh token，所以不要把数据库复制到另一台机器同时运行，也不要用旧备份覆盖。授权失效后，汇总里会提示重新授权。
+- 删除账号只清除本地凭证，历史用量会保留。
+
+### 历史用量
+
+每次定时轮询会把各账号、各周期的已用百分比写入 `usage_samples` 表，查询失败的账号不写入；手动查询和 `once` 不写入，以保证采样间隔均匀。5 个账号每 10 分钟采样一次，一年最多约 79 万行，目前不自动清理。服务运行时也可以直接查询，例如：
+
+```bash
+sqlite3 data/usage.db "SELECT datetime(sampled_at, 'unixepoch', 'localtime'), account, level, percent FROM usage_samples ORDER BY sampled_at DESC LIMIT 20"
+```
+
+数据库使用 WAL 模式，备份请用 `sqlite3 data/usage.db ".backup backup.db"`，不要直接复制文件。
+
+相对状态路径和数据库路径以配置文件所在目录为基准。`config.yaml` 同时包含平台凭证、机器人 webhook、回调 Token、代理密码和加密密钥，已经加入 `.gitignore`，仍应限制为仅运行用户可读。
 
 每组 AK/SK 必须属于要查询的火山账号，并具备方舟用量查询权限；要显示到期日期，还需允许调用 `GetPersonalPlan`；要显示开票金额，还需费用中心的查询权限，一键开票还需开票权限。推理使用的 `ark-...` API Key 不能替代控制面 AK/SK。
 
@@ -122,7 +157,7 @@ go build -o coding-plan-usage ./cmd/coding-plan-usage
 ./coding-plan-usage validate --config config.yaml
 ```
 
-查询并预览通知摘要，不调用任何 webhook、也不写状态：
+查询并预览通知摘要，不调用任何 webhook、也不写状态和历史用量（ChatGPT 凭证临近到期时仍会刷新并保存）：
 
 ```bash
 ./coding-plan-usage once --config config.yaml --dry-run
