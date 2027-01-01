@@ -86,7 +86,7 @@ func TestBotHandlerQueriesAndRepliesThroughResponseURLOnce(t *testing.T) {
 	var queryCalls atomic.Int32
 	handler, cryptor := newTestBotHandler(t, responder, func(context.Context) (string, error) {
 		queryCalls.Add(1)
-		return "# Coding Plan 用量汇总", nil
+		return "# AI 用量汇总", nil
 	})
 	callback := map[string]any{
 		"msgid":        "message-1",
@@ -109,7 +109,7 @@ func TestBotHandlerQueriesAndRepliesThroughResponseURLOnce(t *testing.T) {
 
 	select {
 	case call := <-responder.calls:
-		if call.content != "# Coding Plan 用量汇总" {
+		if call.content != "# AI 用量汇总" {
 			t.Fatalf("content = %q", call.content)
 		}
 		if call.responseURL != callback["response_url"] {

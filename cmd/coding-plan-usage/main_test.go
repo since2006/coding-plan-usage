@@ -95,7 +95,7 @@ func TestWeComBotServerExposesUsagePage(t *testing.T) {
 	if got := response.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", got)
 	}
-	if body := response.Body.String(); !strings.Contains(body, "Coding Plan 用量汇总") || !strings.Contains(body, "account-a") || !strings.Contains(body, "25.0%") || strings.Contains(body, "3h 15m") {
+	if body := response.Body.String(); !strings.Contains(body, "AI 用量汇总") || !strings.Contains(body, "account-a") || !strings.Contains(body, "25.0%") || strings.Contains(body, "3h 15m") {
 		t.Fatalf("usage body = %q", body)
 	}
 	if got := counter.Snapshot().ActiveQueries; got != 1 {

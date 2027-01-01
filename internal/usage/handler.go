@@ -89,7 +89,7 @@ const pageTemplate = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Coding Plan 用量汇总</title>
+  <title>AI 用量汇总</title>
   <style>
 ` + baseStyle + `    h2 { margin: 28px 0 10px; font-size: 20px; }
     blockquote {
@@ -124,13 +124,13 @@ const pageTemplate = `<!doctype html>
       <a href="/usage">简洁视图</a>
       <a href="/usage?format=markdown&amp;verbose=1">查看 Markdown</a>
       <a href="/usage/trends">用量趋势</a>
-      <a href="/accounts">到期与开票</a>
+      <a href="/accounts/manage">管理账号</a>
       {{- else}}
       <a href="/usage">刷新</a>
       <a href="/usage?verbose=1">查看详情</a>
       <a href="/usage?format=markdown">查看 Markdown</a>
       <a href="/usage/trends">用量趋势</a>
-      <a href="/accounts">到期与开票</a>
+      <a href="/accounts/manage">管理账号</a>
       {{- end}}
     </nav>
     <article>{{.Content}}</article>
@@ -195,7 +195,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	content = strings.TrimSpace(content)
 	if content == "" {
-		content = "# Coding Plan 用量汇总\n> 暂无可展示的用量数据"
+		content = "# AI 用量汇总\n> 暂无可展示的用量数据"
 	}
 
 	if format == "markdown" {

@@ -21,7 +21,7 @@ func TestHandlerReturnsHTMLUsagePageByDefault(t *testing.T) {
 		if verbose {
 			t.Fatal("verbose must default to false")
 		}
-		return "# Coding Plan 用量汇总\n> 统计时间：2026-09-01 12:00:00 CST\n\n- **account-a**：5 小时 25.0%", nil
+		return "# AI 用量汇总\n> 统计时间：2026-09-01 12:00:00 CST\n\n- **account-a**：5 小时 25.0%", nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -45,11 +45,12 @@ func TestHandlerReturnsHTMLUsagePageByDefault(t *testing.T) {
 	body := response.Body.String()
 	for _, want := range []string{
 		"<!doctype html>",
-		"<h1>Coding Plan 用量汇总</h1>",
+		"<h1>AI 用量汇总</h1>",
 		"<blockquote>",
 		"<strong>account-a</strong>",
 		`href="/usage?format=markdown"`,
 		`href="/usage?verbose=1"`,
+		`<a href="/accounts/manage">管理账号</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body does not contain %q:\n%s", want, body)
@@ -62,7 +63,7 @@ func TestHandlerReturnsHTMLUsagePageByDefault(t *testing.T) {
 
 func TestHandlerReturnsRawMarkdownOnRequest(t *testing.T) {
 	handler, err := NewHandler(func(context.Context, bool) (string, error) {
-		return "# Coding Plan 用量汇总\n- **account-a**：5 小时 25.0%", nil
+		return "# AI 用量汇总\n- **account-a**：5 小时 25.0%", nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +78,7 @@ func TestHandlerReturnsRawMarkdownOnRequest(t *testing.T) {
 	if got := response.Header().Get("Content-Type"); got != "text/markdown; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", got)
 	}
-	if got, want := response.Body.String(), "# Coding Plan 用量汇总\n- **account-a**：5 小时 25.0%\n"; got != want {
+	if got, want := response.Body.String(), "# AI 用量汇总\n- **account-a**：5 小时 25.0%\n"; got != want {
 		t.Fatalf("body = %q, want %q", got, want)
 	}
 }
@@ -88,7 +89,7 @@ func TestHandlerPassesVerboseToQueryAndKeepsItInLinks(t *testing.T) {
 			var gotVerbose bool
 			handler, err := NewHandler(func(_ context.Context, verbose bool) (string, error) {
 				gotVerbose = verbose
-				return "# Coding Plan 用量汇总\n- **account-a**：5 小时 25.0% *(3h 15m)*，周 **92.0%** *(1d 13h 20m)*", nil
+				return "# AI 用量汇总\n- **account-a**：5 小时 25.0% *(3h 15m)*，周 **92.0%** *(1d 13h 20m)*", nil
 			}, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -123,7 +124,7 @@ func TestHandlerReturnsVerboseMarkdownOnRequest(t *testing.T) {
 		if !verbose {
 			t.Fatal("verbose was not passed to query")
 		}
-		return "# Coding Plan 用量汇总\n- **account-a**", nil
+		return "# AI 用量汇总\n- **account-a**", nil
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +136,7 @@ func TestHandlerReturnsVerboseMarkdownOnRequest(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %q", response.Code, response.Body.String())
 	}
-	if got, want := response.Body.String(), "# Coding Plan 用量汇总\n- **account-a**\n"; got != want {
+	if got, want := response.Body.String(), "# AI 用量汇总\n- **account-a**\n"; got != want {
 		t.Fatalf("body = %q, want %q", got, want)
 	}
 }

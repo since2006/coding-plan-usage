@@ -165,7 +165,7 @@ func (renderer *Renderer) renderSections(kind Kind, sections []section, generate
 }
 
 func (renderer *Renderer) header(kind Kind, generatedAt time.Time, suffix string) string {
-	title := "Coding Plan 用量汇总"
+	title := "AI 用量汇总"
 	switch kind {
 	case KindDaily:
 		title = "Coding Plan 用量日报"

@@ -243,7 +243,7 @@ func TestRenderVerboseAppendsRemainingTimeToEveryPeriod(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("message count = %d", len(messages))
 	}
-	want := "# Coding Plan 用量汇总\n" +
+	want := "# AI 用量汇总\n" +
 		"> 统计时间：2026-09-01 12:00:00 CST\n\n" +
 		"- **火山-3261**：5 小时 1.9% *(3h 15m)*，周 49.1% *(13h 20m)*，月 49.0% *(1d 13h 20m)*\n" +
 		"- **high**：5 小时 **92.0%** *(45m)*，月 10.0%\n" +
