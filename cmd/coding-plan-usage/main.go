@@ -47,8 +47,6 @@ func run(arguments []string) int {
 		return runOnce(arguments[1:])
 	case "validate":
 		return runValidate(arguments[1:])
-	case "import":
-		return runImport(arguments[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -411,5 +409,4 @@ func printUsage(output *os.File) {
 	fmt.Fprintln(output, "  coding-plan-usage run      --config config.yaml")
 	fmt.Fprintln(output, "  coding-plan-usage once     --config config.yaml [--dry-run [--verbose]]")
 	fmt.Fprintln(output, "  coding-plan-usage validate --config config.yaml")
-	fmt.Fprintln(output, "  coding-plan-usage import   --config config.yaml --from config.old.yaml")
 }
