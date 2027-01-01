@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -22,6 +23,13 @@ func (collector *Collector) CollectDetails(ctx context.Context) ([]model.Account
 		detail := model.AccountDetail{ID: account.ID, Account: account.Name, Provider: account.Provider}
 		detail.Plan, detail.PlanError = collector.lookupPlan(ctx, account)
 		detail.Invoice, detail.InvoiceError = collector.lookupInvoice(ctx, account)
+		// 智谱随套餐返回账号 ID，火山随开票信息返回。
+		if detail.Plan != nil {
+			detail.PlatformID = detail.Plan.PlatformID
+		}
+		if detail.Invoice != nil {
+			detail.PlatformID = cmp.Or(detail.PlatformID, detail.Invoice.PlatformID)
+		}
 		details[index] = detail
 	})
 	return details, nil

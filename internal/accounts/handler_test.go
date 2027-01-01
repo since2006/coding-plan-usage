@@ -80,8 +80,8 @@ func TestHandlerSavesPlatformIDs(t *testing.T) {
 		handler, err := NewHandler(Options{
 			Query: func(context.Context) ([]model.AccountDetail, error) {
 				return []model.AccountDetail{
-					{ID: "id-1", Account: "volc", Invoice: &model.Invoice{PlatformID: "2100000001"}},
-					{ID: "id-2", Account: "zhipu", Invoice: &model.Invoice{}},
+					{ID: "id-1", Account: "volc", PlatformID: "2100000001"},
+					{ID: "id-2", Account: "zhipu"},
 					{ID: "id-4", Account: "failed", InvoiceError: "denied"},
 				}, nil
 			},

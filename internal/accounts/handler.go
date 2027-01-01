@@ -219,8 +219,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if detail.InvoiceError != "" {
 			handler.logger.Warn("可开票金额查询失败", "account", detail.Account, "error", detail.InvoiceError)
 		}
-		if detail.Invoice != nil && detail.Invoice.PlatformID != "" {
-			if err := handler.store.SavePlatformID(ctx, detail.ID, detail.Invoice.PlatformID); err != nil {
+		if detail.PlatformID != "" {
+			if err := handler.store.SavePlatformID(ctx, detail.ID, detail.PlatformID); err != nil {
 				handler.logger.Warn("保存平台账号 ID 失败", "account", detail.Account, "error", err)
 			}
 		}

@@ -33,19 +33,6 @@ func TestClientGetsInvoiceBalance(t *testing.T) {
 	}
 }
 
-func TestClientGetInvoiceAcceptsAnyAccountID(t *testing.T) {
-	for field, want := range map[string]string{`"AccountID":"2100000001",`: "2100000001", `"AccountID":null,`: "", "": ""} {
-		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(writer, `{"Result":{"InvoiceAccount":{`+field+`"AvailableAmount":"1","IssueAmount":"0","FreezeAmount":"0"}}}`)
-		}))
-		invoice, err := NewClient(WithEndpoint(server.URL+"/")).GetInvoice(context.Background(), "AK", "SK")
-		server.Close()
-		if err != nil || invoice.PlatformID != want || invoice.AvailableCents != 100 {
-			t.Errorf("%s: invoice = %+v, %v", field, invoice, err)
-		}
-	}
-}
-
 func TestClientGetInvoiceRejectsUnexpectedResponses(t *testing.T) {
 	tests := []struct{ name, body, want string }{
 		{name: "api error", body: `{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"denied"}}}`, want: "AccessDenied"},

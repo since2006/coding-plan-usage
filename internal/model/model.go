@@ -44,6 +44,8 @@ type Plan struct {
 	Status    string
 	EndAt     time.Time
 	AutoRenew bool
+	// PlatformID 是平台上的账号 ID，只有智谱随套餐返回。
+	PlatformID string
 }
 
 // Invoice summarizes how much of an account's spending can still be invoiced.
@@ -53,7 +55,7 @@ type Invoice struct {
 	IssuedCents    int64
 	FrozenCents    int64
 	InProgress     bool
-	// PlatformID 是平台上的账号 ID，目前只有火山返回。
+	// PlatformID 是平台上的账号 ID，只有火山随开票信息返回。
 	PlatformID string
 }
 
@@ -64,6 +66,8 @@ type AccountDetail struct {
 	ID       string
 	Account  string
 	Provider string
+	// PlatformID 是平台上的账号 ID，没有查到时为空。
+	PlatformID string
 
 	Plan      *Plan
 	PlanError string

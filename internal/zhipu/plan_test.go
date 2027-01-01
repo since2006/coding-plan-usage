@@ -27,8 +27,8 @@ func getPlan(t *testing.T, status int, body string) (*model.Plan, error) {
 
 func TestClientGetsPlanOfCurrentPeriod(t *testing.T) {
 	const template = `{"code":200,"success":true,"data":[
-      {"productName":"GLM Coding Lite","status":"EXPIRED","autoRenew":0,"nextRenewTime":"2026-04-19","inCurrentPeriod":false},
-      {"productName":"GLM Coding Max","status":"VALID","autoRenew":%s,"currentRenewTime":"2026-10-19","nextRenewTime":"2027-01-19","valid":"%s","inCurrentPeriod":true}
+      {"customerId":"old","productName":"GLM Coding Lite","status":"EXPIRED","autoRenew":0,"nextRenewTime":"2026-04-19","inCurrentPeriod":false},
+      {"customerId":1234567890123456789,"productName":"GLM Coding Max","status":"VALID","autoRenew":%s,"currentRenewTime":"2026-10-19","nextRenewTime":"2027-01-19","valid":"%s","inCurrentPeriod":true}
     ]}`
 	tests := []struct {
 		name, autoRenew, valid string
@@ -45,7 +45,7 @@ func TestClientGetsPlanOfCurrentPeriod(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetCodingPlan() error = %v", err)
 			}
-			if plan == nil || plan.Tier != "Max" || plan.Status != "VALID" || plan.AutoRenew != test.wantAutoRenew || !plan.EndAt.Equal(test.wantEndAt) {
+			if plan == nil || plan.Tier != "Max" || plan.Status != "VALID" || plan.PlatformID != "1234567890123456789" || plan.AutoRenew != test.wantAutoRenew || !plan.EndAt.Equal(test.wantEndAt) {
 				t.Fatalf("plan = %+v", plan)
 			}
 		})

@@ -1,8 +1,10 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -28,7 +30,7 @@ type Account struct {
 	Provider string
 	Name     string
 	Credentials
-	// PlatformID 是火山的账号 ID，打开“到期与开票”页面时查到后保存。
+	// PlatformID 是火山或智谱的账号 ID，打开“到期与开票”页面时查到后保存。
 	PlatformID string
 	// ReauthReason is set once the ChatGPT tokens can no longer be refreshed.
 	ReauthReason string
@@ -40,6 +42,15 @@ type Credentials struct {
 	SecretAccessKey string       `json:"secret_access_key,omitempty"`
 	APIKey          string       `json:"api_key,omitempty"`
 	ChatGPT         ChatGPTLogin `json:"chatgpt,omitzero"`
+}
+
+// ParsePlatformID reads an account ID that is only shown to people, so numbers
+// and strings are both fine and a missing one is empty.
+func ParsePlatformID(raw json.RawMessage) string {
+	if id := strings.Trim(string(raw), `"`); id != "null" {
+		return id
+	}
+	return ""
 }
 
 // Validate checks that the account has the credentials its provider needs.

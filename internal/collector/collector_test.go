@@ -50,7 +50,7 @@ func (client *fakeUsageClient) GetInvoice(context.Context, string, string) (*mod
 	if client.invoiceErr != nil {
 		return nil, client.invoiceErr
 	}
-	return &model.Invoice{AvailableCents: 29980}, nil
+	return &model.Invoice{AvailableCents: 29980, PlatformID: "volc-id"}, nil
 }
 
 func (client *fakeUsageClient) PrepareInvoice(_ context.Context, accessKeyID, _ string) (*model.InvoiceDraft, error) {
@@ -225,15 +225,15 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 		zhipuAccount("zhipu", "my-key"),
 	}
 	volcClient := &fakeUsageClient{planErr: errors.New("plan denied for my-ak")}
-	zhipuClient := &fakeZhipuUsageClient{plan: &model.Plan{Tier: "Max"}}
+	zhipuClient := &fakeZhipuUsageClient{plan: &model.Plan{Tier: "Max", PlatformID: "zhipu-id"}}
 	details, err := New(accounts, volcClient, WithZhipuClient(zhipuClient)).CollectDetails(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := details[0]; got.ID != "id-volc" || got.Account != "volc" || got.Provider != model.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
+	if got := details[0]; got.ID != "id-volc" || got.PlatformID != "volc-id" || got.Account != "volc" || got.Provider != model.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
 		t.Fatalf("volc detail = %+v", got)
 	}
-	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice == nil || got.Invoice.AvailableCents != 141707 || got.InvoiceError != "" {
+	if got := details[1]; got.Account != "zhipu" || got.PlatformID != "zhipu-id" || got.Plan == nil || got.Invoice == nil || got.Invoice.AvailableCents != 141707 || got.InvoiceError != "" {
 		t.Fatalf("zhipu detail = %+v", got)
 	}
 	if zhipuClient.calls.Load() != 0 || volcClient.maxActive.Load() != 0 {
@@ -245,7 +245,7 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail := details[0]
-	if detail.Plan == nil || detail.Invoice != nil || detail.InvoiceError != "invoice denied for ***" {
+	if detail.Plan == nil || detail.PlatformID != "" || detail.Invoice != nil || detail.InvoiceError != "invoice denied for ***" {
 		t.Fatalf("detail = %+v", detail)
 	}
 }

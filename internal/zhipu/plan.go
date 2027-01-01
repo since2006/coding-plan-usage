@@ -18,12 +18,13 @@ const defaultPlanEndpoint = "https://open.bigmodel.cn/api/biz/subscription/list"
 var beijing = time.FixedZone("CST", 8*60*60)
 
 type subscription struct {
-	ProductName     string         `json:"productName"`
-	Status          string         `json:"status"`
-	AutoRenew       flexibleNumber `json:"autoRenew"`
-	NextRenewTime   string         `json:"nextRenewTime"`
-	Valid           string         `json:"valid"`
-	InCurrentPeriod bool           `json:"inCurrentPeriod"`
+	CustomerID      json.RawMessage `json:"customerId"`
+	ProductName     string          `json:"productName"`
+	Status          string          `json:"status"`
+	AutoRenew       flexibleNumber  `json:"autoRenew"`
+	NextRenewTime   string          `json:"nextRenewTime"`
+	Valid           string          `json:"valid"`
+	InCurrentPeriod bool            `json:"inCurrentPeriod"`
 }
 
 // GetCodingPlan returns the subscription covering the current period, or nil
@@ -57,10 +58,11 @@ func (client *Client) GetCodingPlan(ctx context.Context, apiKey string) (*model.
 			return nil, err
 		}
 		return &model.Plan{
-			Tier:      strings.TrimPrefix(strings.TrimSpace(current.ProductName), "GLM Coding "),
-			Status:    current.Status,
-			EndAt:     endAt,
-			AutoRenew: current.AutoRenew.Value != 0,
+			Tier:       strings.TrimPrefix(strings.TrimSpace(current.ProductName), "GLM Coding "),
+			Status:     current.Status,
+			EndAt:      endAt,
+			AutoRenew:  current.AutoRenew.Value != 0,
+			PlatformID: model.ParsePlatformID(current.CustomerID),
 		}, nil
 	}
 	return nil, nil
