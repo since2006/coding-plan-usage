@@ -37,7 +37,7 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 func TestAlertDedupByResetWindowAndNoResetRearm(t *testing.T) {
 	now := time.Date(2026, 8, 24, 9, 0, 0, 0, time.UTC)
 	value := New()
-	usage := model.AccountUsage{Account: "a", Periods: []model.Period{
+	usage := model.AccountUsage{ID: "a", Account: "a", Periods: []model.Period{
 		{Level: model.LevelWeekly, Percent: 91, ResetTimestamp: now.Add(24 * time.Hour).Unix()},
 		{Level: model.LevelSession, Percent: 95, ResetTimestamp: -1},
 	}}
@@ -71,7 +71,7 @@ func TestAlertDedupToleratesResetDrift(t *testing.T) {
 	reset := now.Add(3 * time.Hour)
 	value := New()
 	usageAt := func(account, level string, resetAt time.Time) []model.AccountUsage {
-		return []model.AccountUsage{{Account: account, Periods: []model.Period{{Level: level, Percent: 95, ResetTimestamp: resetAt.Unix()}}}}
+		return []model.AccountUsage{{ID: account, Account: account, Periods: []model.Period{{Level: level, Percent: 95, ResetTimestamp: resetAt.Unix()}}}}
 	}
 	MarkHighPeriods(&value, usageAt("a", model.LevelSession, reset), 90, now)
 	for _, test := range []struct {

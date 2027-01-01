@@ -2,14 +2,11 @@ package collector
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"coding-plan-usage/internal/config"
 	"coding-plan-usage/internal/model"
 )
 
@@ -35,15 +32,19 @@ type ZhipuUsageClient interface {
 	SubmitInvoice(ctx context.Context, apiKey string, confirmed model.InvoiceDraft) error
 }
 
-// ChatGPTUsageClient owns its accounts: they are authorized on a web page while
-// the service is running, so the list is read again for every collection.
+// ChatGPTUsageClient looks up the tokens itself, because it has to refresh them.
 type ChatGPTUsageClient interface {
-	Accounts(ctx context.Context) ([]model.ChatGPTAccount, error)
 	GetCodingPlanUsage(ctx context.Context, id string) (model.Usage, error)
 }
 
+// AccountSource lists the accounts. They are managed on a web page while the
+// service is running, so the list is read again for every query.
+type AccountSource interface {
+	Accounts(ctx context.Context) ([]model.Account, error)
+}
+
 type Collector struct {
-	accounts       []config.Account
+	source         AccountSource
 	volcClient     VolcUsageClient
 	zhipuClient    ZhipuUsageClient
 	chatGPTClient  ChatGPTUsageClient
@@ -81,9 +82,9 @@ func WithNow(now func() time.Time) Option {
 	}
 }
 
-func New(accounts []config.Account, volcClient VolcUsageClient, options ...Option) *Collector {
+func New(source AccountSource, volcClient VolcUsageClient, options ...Option) *Collector {
 	collector := &Collector{
-		accounts:       append([]config.Account(nil), accounts...),
+		source:         source,
 		volcClient:     volcClient,
 		maxConcurrency: defaultMaxConcurrency,
 		now:            time.Now,
@@ -94,114 +95,79 @@ func New(accounts []config.Account, volcClient VolcUsageClient, options ...Optio
 	return collector
 }
 
-// Collect queries the configured accounts, followed by the ChatGPT accounts.
-func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
-	accounts := collector.accounts
-	var chatGPTFailure []model.AccountUsage
-	if collector.chatGPTClient != nil {
-		authorized, err := collector.chatGPTClient.Accounts(ctx)
-		if err != nil {
-			chatGPTFailure = []model.AccountUsage{{
-				Account:     "ChatGPT",
-				Provider:    config.ProviderChatGPT,
-				CollectedAt: collector.now(),
-				Error:       err.Error(),
-			}}
-		}
-		accounts = slices.Clone(accounts)
-		for _, account := range authorized {
-			accounts = append(accounts, config.Account{ID: account.ID, Name: account.Name, Provider: config.ProviderChatGPT})
-		}
+// Collect queries the usage of every account.
+func (collector *Collector) Collect(ctx context.Context) ([]model.AccountUsage, error) {
+	accounts, err := collector.source.Accounts(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return append(collector.collectUsage(ctx, accounts), chatGPTFailure...)
+	results := make([]model.AccountUsage, len(accounts))
+	collector.forEach(accounts, func(index int, account model.Account) {
+		results[index] = collector.CollectAccount(ctx, account)
+	})
+	return results, nil
 }
 
-func (collector *Collector) collectUsage(ctx context.Context, accounts []config.Account) []model.AccountUsage {
-	results := make([]model.AccountUsage, len(accounts))
+// CollectAccount queries the usage of one account.
+func (collector *Collector) CollectAccount(ctx context.Context, account model.Account) model.AccountUsage {
+	result := model.AccountUsage{ID: account.ID, Account: account.Name, Provider: account.Provider, CollectedAt: collector.now()}
+	usage, err := collector.queryUsage(ctx, account)
+	if err != nil {
+		result.Error = redactError(err.Error(), account)
+		return result
+	}
+	result.Status, result.UpdatedAt, result.Periods = usage.Status, usage.UpdatedAt, usage.Periods
+	if account.Provider != model.ProviderChatGPT { // ChatGPT 不提供到期日期
+		result.Plan, result.PlanError = collector.lookupPlan(ctx, account)
+	}
+	return result
+}
+
+func (collector *Collector) queryUsage(ctx context.Context, account model.Account) (model.Usage, error) {
+	switch {
+	case account.Provider == model.ProviderVolcengine && collector.volcClient != nil:
+		return collector.volcClient.GetCodingPlanUsage(ctx, account.AccessKeyID, account.SecretAccessKey)
+	case account.Provider == model.ProviderZhipu && collector.zhipuClient != nil:
+		return collector.zhipuClient.GetCodingPlanUsage(ctx, account.APIKey)
+	case account.Provider == model.ProviderChatGPT && collector.chatGPTClient != nil:
+		return collector.chatGPTClient.GetCodingPlanUsage(ctx, account.ID)
+	default:
+		return model.Usage{}, unsupported(account)
+	}
+}
+
+func unsupported(account model.Account) error {
+	return fmt.Errorf("账号平台 %q 没有可用的客户端", account.Provider)
+}
+
+// forEach runs task for every account with bounded concurrency. 请求取消后剩余任务
+// 仍会执行，但其中的查询会立即因 ctx 失败。
+func (collector *Collector) forEach(accounts []model.Account, task func(index int, account model.Account)) {
 	semaphore := make(chan struct{}, collector.maxConcurrency)
 	var waitGroup sync.WaitGroup
-
 	for index, account := range accounts {
-		provider := providerOf(account)
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
-			select {
-			case semaphore <- struct{}{}:
-				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				results[index] = model.AccountUsage{
-					ID:          account.ID,
-					Account:     account.Name,
-					Provider:    provider,
-					CollectedAt: collector.now(),
-					Error:       ctx.Err().Error(),
-				}
-				return
-			}
-
-			collectedAt := collector.now()
-			var usage model.Usage
-			var err error
-			switch provider {
-			case config.ProviderVolcengine:
-				if collector.volcClient == nil {
-					err = errors.New("火山用量客户端未配置")
-				} else {
-					usage, err = collector.volcClient.GetCodingPlanUsage(ctx, account.AccessKeyID, account.SecretAccessKey)
-				}
-			case config.ProviderZhipu:
-				if collector.zhipuClient == nil {
-					err = errors.New("智谱用量客户端未配置")
-				} else {
-					usage, err = collector.zhipuClient.GetCodingPlanUsage(ctx, account.APIKey)
-				}
-			case config.ProviderChatGPT:
-				usage, err = collector.chatGPTClient.GetCodingPlanUsage(ctx, account.ID)
-			default:
-				err = fmt.Errorf("不支持的账号平台 %q", provider)
-			}
-			if err != nil {
-				results[index] = model.AccountUsage{
-					ID:          account.ID,
-					Account:     account.Name,
-					Provider:    provider,
-					CollectedAt: collectedAt,
-					Error:       redactError(err.Error(), account),
-				}
-				return
-			}
-			results[index] = model.AccountUsage{
-				ID:          account.ID,
-				Account:     account.Name,
-				Provider:    provider,
-				Status:      usage.Status,
-				UpdatedAt:   usage.UpdatedAt,
-				Periods:     usage.Periods,
-				CollectedAt: collectedAt,
-			}
-			if provider != config.ProviderChatGPT { // ChatGPT 不提供到期日期
-				results[index].Plan, results[index].PlanError = collector.lookupPlan(ctx, provider, account)
-			}
-		}()
+		waitGroup.Go(func() {
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			task(index, account)
+		})
 	}
 	waitGroup.Wait()
-	return results
 }
 
 // lookupPlan returns the plan, or a redacted message when the lookup failed.
-func (collector *Collector) lookupPlan(ctx context.Context, provider string, account config.Account) (*model.Plan, string) {
+func (collector *Collector) lookupPlan(ctx context.Context, account model.Account) (*model.Plan, string) {
 	ctx, cancel := context.WithTimeout(ctx, planQueryTimeout)
 	defer cancel()
 	var plan *model.Plan
 	var err error
 	switch {
-	case provider == config.ProviderVolcengine && collector.volcClient != nil:
+	case account.Provider == model.ProviderVolcengine && collector.volcClient != nil:
 		plan, err = collector.volcClient.GetCodingPlan(ctx, account.AccessKeyID, account.SecretAccessKey)
-	case provider == config.ProviderZhipu && collector.zhipuClient != nil:
+	case account.Provider == model.ProviderZhipu && collector.zhipuClient != nil:
 		plan, err = collector.zhipuClient.GetCodingPlan(ctx, account.APIKey)
 	default:
-		err = fmt.Errorf("账号平台 %q 没有可用的客户端", provider)
+		err = unsupported(account)
 	}
 	if err != nil {
 		return nil, redactError(err.Error(), account)
@@ -209,7 +175,7 @@ func (collector *Collector) lookupPlan(ctx context.Context, provider string, acc
 	return plan, ""
 }
 
-func redactError(message string, account config.Account) string {
+func redactError(message string, account model.Account) string {
 	for _, secret := range []string{account.AccessKeyID, account.SecretAccessKey, account.APIKey} {
 		if secret != "" {
 			message = strings.ReplaceAll(message, secret, "***")

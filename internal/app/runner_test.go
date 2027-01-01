@@ -18,12 +18,13 @@ import (
 
 type fakeCollector struct {
 	usages []model.AccountUsage
+	err    error
 	calls  int
 }
 
-func (collector *fakeCollector) Collect(context.Context) []model.AccountUsage {
+func (collector *fakeCollector) Collect(context.Context) ([]model.AccountUsage, error) {
 	collector.calls++
-	return append([]model.AccountUsage(nil), collector.usages...)
+	return append([]model.AccountUsage(nil), collector.usages...), collector.err
 }
 
 type fakeSender struct {
@@ -352,7 +353,7 @@ type concurrencyCollector struct {
 	release   chan struct{}
 }
 
-func (collector *concurrencyCollector) Collect(context.Context) []model.AccountUsage {
+func (collector *concurrencyCollector) Collect(context.Context) ([]model.AccountUsage, error) {
 	active := collector.active.Add(1)
 	defer collector.active.Add(-1)
 	for {
@@ -362,7 +363,7 @@ func (collector *concurrencyCollector) Collect(context.Context) []model.AccountU
 		}
 	}
 	<-collector.release
-	return []model.AccountUsage{{Account: "a"}}
+	return []model.AccountUsage{{Account: "a"}}, nil
 }
 
 func TestRunnerSerializesConcurrentExecutions(t *testing.T) {
@@ -442,5 +443,21 @@ func TestRunnerRecordsHistoryOnlyForPolls(t *testing.T) {
 	sender.err, history.err = nil, errors.New("disk full")
 	if outcome, err := runner.Execute(context.Background(), ModePoll); err != nil || !outcome.Sent {
 		t.Fatalf("outcome = %+v, err = %v", outcome, err)
+	}
+}
+
+func TestRunnerSendsNothingWithoutAccounts(t *testing.T) {
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	for name, collector := range map[string]*fakeCollector{"empty": {}, "database error": {err: errors.New("database is locked")}} {
+		sender, store := &fakeSender{}, &memoryStore{value: persist.New()}
+		runner := newTestRunner(t, time.UTC, &now, collector, sender, store)
+		for _, mode := range []ExecuteMode{ModePoll, ModeOnce, ModeDryRun} {
+			if _, err := runner.Execute(context.Background(), mode); err == nil {
+				t.Errorf("%s: %s succeeded", name, mode)
+			}
+		}
+		if sender.calls != 0 || store.saves != 0 {
+			t.Errorf("%s: sent = %d, saves = %d", name, sender.calls, store.saves)
+		}
 	}
 }

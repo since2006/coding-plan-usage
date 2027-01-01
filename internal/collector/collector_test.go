@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"coding-plan-usage/internal/config"
 	"coding-plan-usage/internal/model"
 )
 
@@ -109,15 +109,39 @@ func (client *fakeZhipuUsageClient) GetCodingPlan(context.Context, string) (*mod
 	return client.plan, client.planErr
 }
 
-func TestCollectorLimitsConcurrencyAndRedactsCredentials(t *testing.T) {
-	accounts := make([]config.Account, 0, 8)
-	for index := 0; index < 7; index++ {
-		accounts = append(accounts, config.Account{Name: string(rune('a' + index)), AccessKeyID: "ak", SecretAccessKey: "sk"})
+// accountList 返回副本，与数据库一样每次都是新的切片。
+type accountList []model.Account
+
+func (accounts accountList) Accounts(context.Context) ([]model.Account, error) {
+	return slices.Clone(accounts), nil
+}
+
+func volcAccount(name, accessKeyID, secretAccessKey string) model.Account {
+	return model.Account{ID: "id-" + name, Provider: model.ProviderVolcengine, Name: name, Credentials: model.Credentials{AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey}}
+}
+
+func zhipuAccount(name, apiKey string) model.Account {
+	return model.Account{ID: "id-" + name, Provider: model.ProviderZhipu, Name: name, Credentials: model.Credentials{APIKey: apiKey}}
+}
+
+func collect(t *testing.T, collector *Collector) []model.AccountUsage {
+	t.Helper()
+	usages, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	accounts = append(accounts, config.Account{Name: "bad", AccessKeyID: "bad-ak", SecretAccessKey: "bad-sk"})
+	return usages
+}
+
+func TestCollectorLimitsConcurrencyAndRedactsCredentials(t *testing.T) {
+	accounts := make(accountList, 0, 8)
+	for index := 0; index < 7; index++ {
+		accounts = append(accounts, volcAccount(string(rune('a'+index)), "ak", "sk"))
+	}
+	accounts = append(accounts, volcAccount("bad", "bad-ak", "bad-sk"))
 	client := &fakeUsageClient{}
 	collector := New(accounts, client, WithMaxConcurrency(3))
-	results := collector.Collect(context.Background())
+	results := collect(t, collector)
 	if got := client.maxActive.Load(); got > 3 {
 		t.Fatalf("max concurrency = %d", got)
 	}
@@ -131,12 +155,12 @@ func TestCollectorLimitsConcurrencyAndRedactsCredentials(t *testing.T) {
 
 func TestCollectorDispatchesZhipuAccountAndRedactsAPIKey(t *testing.T) {
 	zhipuClient := &fakeZhipuUsageClient{}
-	accounts := []config.Account{
-		{Name: "volc", Provider: config.ProviderVolcengine, AccessKeyID: "ak", SecretAccessKey: "sk"},
-		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "secret-zhipu-key"},
+	accounts := accountList{
+		volcAccount("volc", "ak", "sk"),
+		zhipuAccount("zhipu", "secret-zhipu-key"),
 	}
 	collector := New(accounts, &fakeUsageClient{}, WithZhipuClient(zhipuClient))
-	results := collector.Collect(context.Background())
+	results := collect(t, collector)
 	if got := zhipuClient.calls.Load(); got != 1 {
 		t.Fatalf("zhipu calls = %d, want 1", got)
 	}
@@ -150,11 +174,11 @@ func TestCollectorDispatchesZhipuAccountAndRedactsAPIKey(t *testing.T) {
 
 func TestCollectorAttachesPlanOnlyToSuccessfulVolcAccounts(t *testing.T) {
 	client := &fakeUsageClient{plan: &model.Plan{Tier: "Pro"}}
-	results := New([]config.Account{
-		{Name: "volc", AccessKeyID: "ak", SecretAccessKey: "sk"},
-		{Name: "bad", AccessKeyID: "bad-ak", SecretAccessKey: "bad-sk"},
-		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "key"},
-	}, client, WithZhipuClient(&fakeZhipuUsageClient{})).Collect(context.Background())
+	results := collect(t, New(accountList{
+		volcAccount("volc", "ak", "sk"),
+		volcAccount("bad", "bad-ak", "bad-sk"),
+		zhipuAccount("zhipu", "key"),
+	}, client, WithZhipuClient(&fakeZhipuUsageClient{})))
 	if results[0].Plan == nil || results[0].Plan.Tier != "Pro" || results[0].PlanError != "" {
 		t.Fatalf("volc result = %+v", results[0])
 	}
@@ -165,7 +189,7 @@ func TestCollectorAttachesPlanOnlyToSuccessfulVolcAccounts(t *testing.T) {
 
 func TestCollectorKeepsUsageWhenPlanQueryFails(t *testing.T) {
 	client := &fakeUsageClient{planErr: errors.New("AccessDenied for my-ak with my-sk")}
-	result := New([]config.Account{{Name: "volc", AccessKeyID: "my-ak", SecretAccessKey: "my-sk"}}, client).Collect(context.Background())[0]
+	result := collect(t, New(accountList{volcAccount("volc", "my-ak", "my-sk")}, client))[0]
 	if result.Error != "" || result.Status != "Running" || result.Plan != nil {
 		t.Fatalf("result = %+v", result)
 	}
@@ -175,35 +199,38 @@ func TestCollectorKeepsUsageWhenPlanQueryFails(t *testing.T) {
 }
 
 func TestCollectorAttachesZhipuPlan(t *testing.T) {
-	accounts := []config.Account{{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "my-key"}}
+	accounts := accountList{zhipuAccount("zhipu", "my-key")}
 	client := &fakeZhipuUsageClient{usage: &model.Usage{Status: "max"}, plan: &model.Plan{Tier: "Max"}}
-	result := New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())[0]
+	result := collect(t, New(accounts, nil, WithZhipuClient(client)))[0]
 	if result.Plan == nil || result.Plan.Tier != "Max" || result.PlanError != "" {
 		t.Fatalf("result = %+v", result)
 	}
 
 	client = &fakeZhipuUsageClient{usage: &model.Usage{Status: "max"}, planErr: errors.New("denied for my-key")}
-	result = New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())[0]
+	result = collect(t, New(accounts, nil, WithZhipuClient(client)))[0]
 	if result.Error != "" || result.Status != "max" || result.PlanError != "denied for ***" {
 		t.Fatalf("result = %+v", result)
 	}
 
 	client = &fakeZhipuUsageClient{}
-	New(accounts, nil, WithZhipuClient(client)).Collect(context.Background())
+	collect(t, New(accounts, nil, WithZhipuClient(client)))
 	if got := client.planCalls.Load(); got != 0 {
 		t.Fatalf("plan calls after failed usage query = %d, want 0", got)
 	}
 }
 
 func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
-	accounts := []config.Account{
-		{Name: "volc", AccessKeyID: "my-ak", SecretAccessKey: "my-sk"},
-		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "my-key"},
+	accounts := accountList{
+		volcAccount("volc", "my-ak", "my-sk"),
+		zhipuAccount("zhipu", "my-key"),
 	}
 	volcClient := &fakeUsageClient{planErr: errors.New("plan denied for my-ak")}
 	zhipuClient := &fakeZhipuUsageClient{plan: &model.Plan{Tier: "Max"}}
-	details := New(accounts, volcClient, WithZhipuClient(zhipuClient)).CollectDetails(context.Background())
-	if got := details[0]; got.Account != "volc" || got.Provider != config.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
+	details, err := New(accounts, volcClient, WithZhipuClient(zhipuClient)).CollectDetails(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := details[0]; got.Account != "volc" || got.Provider != model.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
 		t.Fatalf("volc detail = %+v", got)
 	}
 	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice == nil || got.Invoice.AvailableCents != 141707 || got.InvoiceError != "" {
@@ -214,88 +241,93 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 	}
 
 	volcClient = &fakeUsageClient{plan: &model.Plan{Tier: "Pro"}, invoiceErr: errors.New("invoice denied for my-sk")}
-	detail := New(accounts[:1], volcClient).CollectDetails(context.Background())[0]
+	if details, err = New(accounts[:1], volcClient).CollectDetails(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	detail := details[0]
 	if detail.Plan == nil || detail.Invoice != nil || detail.InvoiceError != "invoice denied for ***" {
 		t.Fatalf("detail = %+v", detail)
 	}
 }
 
 func TestInvoicingCoversOnlySelectedAccounts(t *testing.T) {
-	collector := New([]config.Account{
-		{Name: "ok", AccessKeyID: "ok-ak"},
-		{Name: "blocked", AccessKeyID: "blocked-ak"},
-		{Name: "bad", AccessKeyID: "bad-ak"},
-		{Name: "unknown", AccessKeyID: "unknown-ak"},
-		{Name: "zhipu", Provider: config.ProviderZhipu, APIKey: "key"},
+	collector := New(accountList{
+		volcAccount("ok", "ok-ak", ""),
+		volcAccount("blocked", "blocked-ak", ""),
+		volcAccount("bad", "bad-ak", ""),
+		volcAccount("unknown", "unknown-ak", ""),
+		zhipuAccount("zhipu", "key"),
 	}, &fakeUsageClient{}, WithZhipuClient(&fakeZhipuUsageClient{}))
 
 	draft := model.InvoiceDraft{AmountCents: 100}
 	wantPreviews := []model.InvoicePreview{
-		{Account: "ok", Draft: &draft},
-		{Account: "blocked", Blocked: "没有可开票金额"},
-		{Account: "bad", Error: "denied for ***"},
-		{Account: "unknown", Draft: &draft},
-		{Account: "zhipu", Draft: &model.InvoiceDraft{AmountCents: 200}},
+		{ID: "id-ok", Account: "ok", Draft: &draft},
+		{ID: "id-blocked", Account: "blocked", Blocked: "没有可开票金额"},
+		{ID: "id-bad", Account: "bad", Error: "denied for ***"},
+		{ID: "id-unknown", Account: "unknown", Draft: &draft},
+		{ID: "id-zhipu", Account: "zhipu", Draft: &model.InvoiceDraft{AmountCents: 200}},
 	}
-	if got := collector.PreviewInvoices(context.Background()); !reflect.DeepEqual(got, wantPreviews) {
-		t.Fatalf("previews = %+v", got)
+	if got, err := collector.PreviewInvoices(context.Background()); err != nil || !reflect.DeepEqual(got, wantPreviews) {
+		t.Fatalf("previews = %+v, %v", got, err)
 	}
 
 	wantResults := []model.InvoiceResult{
-		{Account: "ok", Outcome: model.InvoiceSubmitted, ApplicationNo: "APP-100"},
-		{Account: "bad", Outcome: model.InvoiceNotSubmitted, Message: "denied for ***"},
-		{Account: "unknown", Outcome: model.InvoiceUnknown, Message: "timeout for ***"},
-		{Account: "zhipu", Outcome: model.InvoiceSubmitted},
+		{ID: "id-ok", Account: "ok", Outcome: model.InvoiceSubmitted, ApplicationNo: "APP-100"},
+		{ID: "id-bad", Account: "bad", Outcome: model.InvoiceNotSubmitted, Message: "denied for ***"},
+		{ID: "id-unknown", Account: "unknown", Outcome: model.InvoiceUnknown, Message: "timeout for ***"},
+		{ID: "id-zhipu", Account: "zhipu", Outcome: model.InvoiceSubmitted},
 	}
-	got := collector.SubmitInvoices(context.Background(), map[string]model.InvoiceDraft{"ok": draft, "bad": draft, "unknown": draft, "zhipu": {AmountCents: 200}}, time.Now())
-	if !reflect.DeepEqual(got, wantResults) {
-		t.Fatalf("results = %+v", got)
+	got, err := collector.SubmitInvoices(context.Background(), map[string]model.InvoiceDraft{"id-ok": draft, "id-bad": draft, "id-unknown": draft, "id-zhipu": {AmountCents: 200}}, time.Now())
+	if err != nil || !reflect.DeepEqual(got, wantResults) {
+		t.Fatalf("results = %+v, %v", got, err)
 	}
 }
 
-type fakeChatGPTClient struct {
-	accounts []model.ChatGPTAccount
-	listErr  error
-}
+type fakeChatGPTClient struct{}
 
-func (client fakeChatGPTClient) Accounts(context.Context) ([]model.ChatGPTAccount, error) {
-	return client.accounts, client.listErr
-}
-
-func (client fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, id string) (model.Usage, error) {
-	if id == "id-2" {
+func (fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, id string) (model.Usage, error) {
+	if id == "id-expired" {
 		return model.Usage{}, errors.New("需要重新授权")
 	}
 	return model.Usage{Status: "plus"}, nil
 }
 
-func TestCollectorAppendsAuthorizedChatGPTAccounts(t *testing.T) {
-	accounts := []config.Account{{Name: "volc", AccessKeyID: "ak", SecretAccessKey: "sk"}}
-	client := &fakeChatGPTClient{accounts: []model.ChatGPTAccount{{ID: "id-1", Name: "gpt"}, {ID: "id-2", Name: "expired"}}}
-	volcClient := &fakeUsageClient{}
-	collector := New(accounts, volcClient, WithChatGPTClient(client))
-	summary := func() []string {
-		var lines []string
-		for _, usage := range collector.Collect(context.Background()) {
-			lines = append(lines, usage.Provider+"|"+usage.ID+"|"+usage.Account+"|"+usage.Status+"|"+usage.Error+"|"+usage.PlanError)
-		}
-		return lines
+func TestCollectorQueriesChatGPTByID(t *testing.T) {
+	accounts := accountList{
+		{ID: "id-gpt", Provider: model.ProviderChatGPT, Name: "gpt"},
+		volcAccount("volc", "ak", "sk"),
+		{ID: "id-expired", Provider: model.ProviderChatGPT, Name: "expired"},
 	}
-	want := []string{"volcengine||volc|Running||", "chatgpt|id-1|gpt|plus||", "chatgpt|id-2|expired||需要重新授权|"}
-	if got := summary(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("results = %q", got)
+	collector := New(accounts, &fakeUsageClient{}, WithChatGPTClient(fakeChatGPTClient{}))
+	var got []string
+	for _, usage := range collect(t, collector) {
+		got = append(got, usage.Provider+"|"+usage.ID+"|"+usage.Account+"|"+usage.Status+"|"+usage.Error+"|"+usage.PlanError)
 	}
-	// 运行期间在页面上增删账号后，下一次查询立即生效。
-	client.accounts = nil
-	if got := summary(); !reflect.DeepEqual(got, want[:1]) {
-		t.Fatalf("results = %q", got)
-	}
-	client.listErr = errors.New("database is locked")
-	if got := summary(); !reflect.DeepEqual(got, []string{want[0], "chatgpt||ChatGPT||database is locked|"}) {
+	if want := []string{"chatgpt|id-gpt|gpt|plus||", "volcengine|id-volc|volc|Running||", "chatgpt|id-expired|expired||需要重新授权|"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("results = %q", got)
 	}
 	// ChatGPT 没有到期日期和发票，不出现在账号信息和开票里。
-	if details := collector.CollectDetails(context.Background()); len(details) != 1 {
-		t.Fatalf("details = %+v", details)
+	if details, err := collector.CollectDetails(context.Background()); err != nil || len(details) != 1 || details[0].Account != "volc" {
+		t.Fatalf("details = %+v, %v", details, err)
+	}
+}
+
+type brokenSource struct{}
+
+func (brokenSource) Accounts(context.Context) ([]model.Account, error) {
+	return nil, errors.New("database is locked")
+}
+
+func TestCollectorReportsUnreadableAccounts(t *testing.T) {
+	ctx := context.Background()
+	collector := New(brokenSource{}, &fakeUsageClient{})
+	_, usageErr := collector.Collect(ctx)
+	_, detailErr := collector.CollectDetails(ctx)
+	_, previewErr := collector.PreviewInvoices(ctx)
+	_, submitErr := collector.SubmitInvoices(ctx, nil, time.Now())
+	for _, err := range []error{usageErr, detailErr, previewErr, submitErr} {
+		if err == nil {
+			t.Error("an unreadable account list must be reported")
+		}
 	}
 }

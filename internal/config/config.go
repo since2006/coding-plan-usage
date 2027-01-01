@@ -23,37 +23,19 @@ const CurrentVersion = 1
 // defaultDatabaseName 是未配置 database.file 时，在状态文件同目录下使用的文件名。
 const defaultDatabaseName = "usage.db"
 
-const (
-	ProviderVolcengine = "volcengine"
-	ProviderZhipu      = "zhipu"
-	// ProviderChatGPT 的账号在 /accounts/chatgpt 页面授权，不写在配置文件里。
-	ProviderChatGPT = "chatgpt"
-)
-
 type Config struct {
-	Version  int       `yaml:"version"`
-	Accounts []Account `yaml:"accounts"`
-	WeCom    WeCom     `yaml:"wecom"`
-	Feishu   Feishu    `yaml:"feishu"`
-	Schedule Schedule  `yaml:"schedule"`
-	Alert    Alert     `yaml:"alert"`
-	State    State     `yaml:"state"`
-	Database Database  `yaml:"database"`
-	ChatGPT  ChatGPT   `yaml:"chatgpt"`
+	Version  int      `yaml:"version"`
+	WeCom    WeCom    `yaml:"wecom"`
+	Feishu   Feishu   `yaml:"feishu"`
+	Schedule Schedule `yaml:"schedule"`
+	Alert    Alert    `yaml:"alert"`
+	State    State    `yaml:"state"`
+	Database Database `yaml:"database"`
+	ChatGPT  ChatGPT  `yaml:"chatgpt"`
 
 	Location     *time.Location `yaml:"-"`
 	PollInterval time.Duration  `yaml:"-"`
 	DailyTimes   []DailyTime    `yaml:"-"`
-}
-
-type Account struct {
-	// ID 只有页面上授权的 ChatGPT 账号才有，不来自配置文件。
-	ID              string `yaml:"-"`
-	Provider        string `yaml:"provider,omitempty"`
-	Name            string `yaml:"name"`
-	AccessKeyID     string `yaml:"access_key_id"`
-	SecretAccessKey string `yaml:"secret_access_key"`
-	APIKey          string `yaml:"api_key"`
 }
 
 type WeCom struct {
@@ -99,20 +81,19 @@ type State struct {
 	File string `yaml:"file"`
 }
 
-// Database holds usage history and ChatGPT logins.
+// Database holds the accounts and their usage history.
 type Database struct {
-	File string `yaml:"file"`
+	File          string `yaml:"file"`
+	EncryptionKey string `yaml:"encryption_key"`
+
+	Key []byte `yaml:"-"`
 }
 
 type ChatGPT struct {
-	EncryptionKey string `yaml:"encryption_key"`
-	ProxyURL      string `yaml:"proxy_url"`
+	ProxyURL string `yaml:"proxy_url"`
 
-	Key   []byte   `yaml:"-"`
 	Proxy *url.URL `yaml:"-"`
 }
-
-func (chatGPT ChatGPT) Enabled() bool { return len(chatGPT.Key) > 0 }
 
 type LoadResult struct {
 	Config   Config
@@ -168,8 +149,8 @@ func Load(path string) (LoadResult, error) {
 	}
 
 	warnings := make([]string, 0, 2)
-	if cfg.ChatGPT.Enabled() && !cfg.WeCom.Bot.Enabled() {
-		warnings = append(warnings, "已配置 chatgpt，但未配置 wecom.bot，HTTP 服务不会启动，无法打开 ChatGPT 授权页面")
+	if !cfg.WeCom.Bot.Enabled() {
+		warnings = append(warnings, "未配置 wecom.bot，HTTP 服务不会启动，无法打开账号管理页面")
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		warnings = append(warnings, fmt.Sprintf("配置文件 %s 可被同组或其他用户读取；建议执行 chmod 600", path))
@@ -194,54 +175,11 @@ func (cfg *Config) validate() error {
 	if cfg.Version != CurrentVersion {
 		return fmt.Errorf("version 必须为 %d", CurrentVersion)
 	}
-	if err := cfg.ChatGPT.validate(); err != nil {
+	if err := cfg.Database.validate(); err != nil {
 		return err
 	}
-	if len(cfg.Accounts) == 0 && !cfg.ChatGPT.Enabled() {
-		return errors.New("accounts 至少需要配置一个账号")
-	}
-
-	names := make(map[string]struct{}, len(cfg.Accounts))
-	for i := range cfg.Accounts {
-		account := &cfg.Accounts[i]
-		account.Provider = strings.ToLower(strings.TrimSpace(account.Provider))
-		account.Name = strings.TrimSpace(account.Name)
-		account.AccessKeyID = strings.TrimSpace(account.AccessKeyID)
-		account.SecretAccessKey = strings.TrimSpace(account.SecretAccessKey)
-		account.APIKey = strings.TrimSpace(account.APIKey)
-		if account.Provider == "" {
-			account.Provider = ProviderVolcengine
-		}
-		if account.Name == "" {
-			return fmt.Errorf("accounts[%d].name 不能为空", i)
-		}
-		switch account.Provider {
-		case ProviderVolcengine:
-			if account.AccessKeyID == "" {
-				return fmt.Errorf("accounts[%d].access_key_id 不能为空", i)
-			}
-			if account.SecretAccessKey == "" {
-				return fmt.Errorf("accounts[%d].secret_access_key 不能为空", i)
-			}
-			if account.APIKey != "" {
-				return fmt.Errorf("accounts[%d] 火山账号不能配置 api_key", i)
-			}
-		case ProviderZhipu:
-			if account.APIKey == "" {
-				return fmt.Errorf("accounts[%d].api_key 不能为空", i)
-			}
-			if account.AccessKeyID != "" || account.SecretAccessKey != "" {
-				return fmt.Errorf("accounts[%d] 智谱账号不能配置 access_key_id 或 secret_access_key", i)
-			}
-		case ProviderChatGPT:
-			return fmt.Errorf("accounts[%d] ChatGPT 账号不写在配置文件里，请在 /accounts/chatgpt 页面授权添加", i)
-		default:
-			return fmt.Errorf("accounts[%d].provider 必须为 %q 或 %q", i, ProviderVolcengine, ProviderZhipu)
-		}
-		if _, exists := names[account.Name]; exists {
-			return fmt.Errorf("账号名称 %q 重复", account.Name)
-		}
-		names[account.Name] = struct{}{}
+	if err := cfg.ChatGPT.validate(); err != nil {
+		return err
 	}
 
 	cfg.WeCom.WebhookURL = strings.TrimSpace(cfg.WeCom.WebhookURL)
@@ -314,24 +252,21 @@ func (cfg *Config) validate() error {
 	if cfg.State.File == "" {
 		return errors.New("state.file 不能为空")
 	}
-	cfg.Database.File = strings.TrimSpace(cfg.Database.File)
+	return nil
+}
+
+func (database *Database) validate() error {
+	database.File = strings.TrimSpace(database.File)
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(database.EncryptionKey))
+	if err != nil || len(key) != 32 {
+		return errors.New("database.encryption_key 必须是 32 字节随机数的 Base64，可用 openssl rand -base64 32 生成")
+	}
+	database.Key = key
 	return nil
 }
 
 func (chatGPT *ChatGPT) validate() error {
-	chatGPT.EncryptionKey = strings.TrimSpace(chatGPT.EncryptionKey)
 	chatGPT.ProxyURL = strings.TrimSpace(chatGPT.ProxyURL)
-	if chatGPT.EncryptionKey == "" {
-		if chatGPT.ProxyURL != "" {
-			return errors.New("配置 chatgpt.proxy_url 时必须同时配置 chatgpt.encryption_key")
-		}
-		return nil
-	}
-	key, err := base64.StdEncoding.DecodeString(chatGPT.EncryptionKey)
-	if err != nil || len(key) != 32 {
-		return errors.New("chatgpt.encryption_key 必须是 32 字节随机数的 Base64，可用 openssl rand -base64 32 生成")
-	}
-	chatGPT.Key = key
 	if chatGPT.ProxyURL == "" {
 		return nil
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func open(t *testing.T, path string, key []byte) *DB {
 func TestOpenCreatesPrivateFileAndReopens(t *testing.T) {
 	// 路径里的空格、问号和百分号不能被当成连接参数。
 	path := filepath.Join(t.TempDir(), "a b?c%20d", "usage.db")
-	first := open(t, path, nil)
+	first := open(t, path, testKey)
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -43,84 +44,85 @@ func TestOpenCreatesPrivateFileAndReopens(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	open(t, path, nil)
+	open(t, path, testKey)
 }
 
 func TestOpenRejectsNewerDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
-	database := open(t, path, nil)
+	database := open(t, path, testKey)
 	if _, err := database.sql.Exec("PRAGMA user_version = 99"); err != nil {
 		t.Fatal(err)
 	}
 	_ = database.Close()
-	if _, err := Open(context.Background(), path, nil); err == nil || !strings.Contains(err.Error(), "99") {
+	if _, err := Open(context.Background(), path, testKey); err == nil || !strings.Contains(err.Error(), "99") {
 		t.Fatalf("Open() error = %v, want version error", err)
 	}
 }
 
 func TestRecordUsageSkipsFailedAccounts(t *testing.T) {
-	database := open(t, filepath.Join(t.TempDir(), "usage.db"), nil)
+	database := open(t, filepath.Join(t.TempDir(), "usage.db"), testKey)
 	sampledAt := time.Unix(1_800_000_000, 0)
 	resetAt := sampledAt.Add(time.Hour)
 	err := database.RecordUsage(context.Background(), sampledAt, []model.AccountUsage{
-		{Account: "a", Provider: "zhipu", Periods: []model.Period{
+		{ID: "id-1", Account: "a", Periods: []model.Period{
 			{Level: model.LevelSession, Percent: 12.5, ResetAt: &resetAt},
 			{Level: model.LevelWeekly, Percent: 40},
 		}},
-		{Account: "b", Provider: "chatgpt", Error: "timeout"},
-		{ID: "id-1", Account: "c", Provider: "chatgpt", Periods: []model.Period{{Level: model.LevelWeekly, Percent: 50}}},
+		{ID: "id-2", Account: "b", Error: "timeout"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := database.sql.Query(`SELECT sampled_at || '|' || provider || '|' || account || '|' || level || '|' || percent || '|' || ifnull(reset_at, 'null')
-		FROM usage_samples ORDER BY provider DESC, level`)
-	if err != nil {
+	var got string
+	if err := database.sql.QueryRow(`SELECT group_concat(sampled_at || '|' || account_id || '|' || level || '|' || percent || '|' || ifnull(reset_at, 'null'), ' ' ORDER BY level)
+		FROM usage_samples`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, row)
-	}
-	want := "1800000000|zhipu|a|session|12.5|1800003600\n1800000000|zhipu|a|weekly|40.0|null\n1800000000|chatgpt|id-1|weekly|50.0|null"
-	if strings.Join(got, "\n") != want {
+	if want := "1800000000|id-1|session|12.5|1800003600 1800000000|id-1|weekly|40.0|null"; got != want {
 		t.Fatalf("rows = %q, want %q", got, want)
 	}
 }
 
-func TestChatGPTTokensAreEncryptedAndKeyed(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "usage.db")
-	database := open(t, path, testKey)
-	now := time.Unix(1_800_000_000, 0)
-	identity := model.ChatGPTIdentity{AccountID: "acc", UserID: "user", Email: "a@example.com", PlanType: "plus"}
-	tokens := model.ChatGPTTokens{AccessToken: "plain-access", RefreshToken: "plain-refresh", ExpiresAt: now.Add(time.Hour)}
-	id, err := database.AddChatGPTAccount(ctx, "main", identity, tokens, now)
+var volcAccount = model.Account{Provider: model.ProviderVolcengine, Name: "volc", Credentials: model.Credentials{AccessKeyID: "plain-ak", SecretAccessKey: "plain-sk"}}
+
+func add(t *testing.T, database *DB, account model.Account) model.Account {
+	t.Helper()
+	added, err := database.AddAccount(context.Background(), account)
 	if err != nil {
 		t.Fatal(err)
 	}
-	account, loaded, err := database.ChatGPTCredentials(ctx, id)
-	if err != nil || loaded != tokens || account.Identity != identity || account.Name != "main" {
-		t.Fatalf("credentials = %+v %+v, %v", account, loaded, err)
+	return added
+}
+
+func TestAccountsAreStoredEncryptedInOrder(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "usage.db")
+	database := open(t, path, testKey)
+	login := model.ChatGPTLogin{AccountID: "workspace", UserID: "user", Email: "plain@example.com", AccessToken: "plain-access", RefreshToken: "plain-refresh", ExpiresAt: time.Unix(1_800_000_000, 0).UTC()}
+	want := []model.Account{
+		add(t, database, volcAccount),
+		add(t, database, model.Account{Provider: model.ProviderZhipu, Name: " a ", Credentials: model.Credentials{APIKey: "plain-key"}}),
+		add(t, database, model.Account{Provider: model.ProviderChatGPT, Name: "gpt", Credentials: model.Credentials{ChatGPT: login}}),
 	}
-	if _, err := database.AddChatGPTAccount(ctx, "other", identity, tokens, now); err == nil {
-		t.Fatal("the same login must not be added twice")
+	if want[1].Name != "a" || len(want[0].ID) != 16 || want[0].ID == want[1].ID {
+		t.Fatalf("added = %+v", want)
+	}
+	if got, err := database.Accounts(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("accounts = %+v, %v, want %+v", got, err, want)
 	}
 
-	if err := database.MarkChatGPTReauth(ctx, id, "expired", now); err != nil {
+	if err := database.MarkReauth(ctx, want[2].ID, "expired"); err != nil {
 		t.Fatal(err)
 	}
-	tokens.RefreshToken = "plain-rotated"
-	if err := database.SaveChatGPTTokens(ctx, id, identity, tokens, now); err != nil {
+	if got, err := database.Account(ctx, want[2].ID); err != nil || got.ReauthReason != "expired" {
+		t.Fatalf("account = %+v, %v", got, err)
+	}
+	want[2].ChatGPT.RefreshToken = "plain-rotated"
+	if err := database.SaveCredentials(ctx, want[2].ID, want[2].Credentials); err != nil {
 		t.Fatal(err)
 	}
-	if account, loaded, err = database.ChatGPTCredentials(ctx, id); err != nil || loaded != tokens || account.ReauthReason != "" {
-		t.Fatalf("after save = %+v %+v, %v", account, loaded, err)
+	if got, err := database.Account(ctx, want[2].ID); err != nil || got != want[2] {
+		t.Fatalf("account = %+v, %v, want %+v", got, err, want[2])
 	}
 	_ = database.Close()
 
@@ -133,28 +135,71 @@ func TestChatGPTTokensAreEncryptedAndKeyed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(content, []byte("plain-")) {
-			t.Fatalf("%s contains a plaintext token", file)
+		if bytes.Contains(content, []byte("plain")) {
+			t.Fatalf("%s contains a plaintext credential", file)
 		}
 	}
 	other := open(t, path, bytes.Repeat([]byte{8}, 32))
-	if _, _, err := other.ChatGPTCredentials(ctx, id); err == nil || !strings.Contains(err.Error(), "encryption_key") {
+	if _, err := other.Accounts(ctx); err == nil || !strings.Contains(err.Error(), "encryption_key") {
 		t.Fatalf("wrong key error = %v", err)
 	}
 }
 
-func TestChatGPTRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
+func TestAccountsAreValidated(t *testing.T) {
+	ctx := context.Background()
+	database := open(t, filepath.Join(t.TempDir(), "usage.db"), testKey)
+	first := add(t, database, volcAccount)
+	second := add(t, database, model.Account{Provider: model.ProviderZhipu, Name: "zhipu", Credentials: model.Credentials{APIKey: "key"}})
+
+	for _, name := range []string{" ", " volc ", "a\nb", strings.Repeat("长", maxNameLength+1)} {
+		account := volcAccount
+		account.Name = name
+		if _, err := database.AddAccount(ctx, account); err == nil {
+			t.Errorf("AddAccount(%q) succeeded", name)
+		}
+		if err := database.RenameAccount(ctx, second.ID, name); err == nil {
+			t.Errorf("RenameAccount(%q) succeeded", name)
+		}
+	}
+	for _, account := range []model.Account{
+		{Provider: model.ProviderVolcengine, Name: "x", Credentials: model.Credentials{AccessKeyID: "ak"}},
+		{Provider: model.ProviderZhipu, Name: "x", Credentials: model.Credentials{AccessKeyID: "ak", SecretAccessKey: "sk"}},
+		{Provider: model.ProviderChatGPT, Name: "x"},
+		{Provider: "other", Name: "x", Credentials: model.Credentials{APIKey: "key"}},
+	} {
+		if _, err := database.AddAccount(ctx, account); err == nil {
+			t.Errorf("AddAccount(%+v) succeeded", account)
+		}
+	}
+
+	for _, name := range []string{"volc", "renamed"} { // 保存原名称不算冲突
+		if err := database.RenameAccount(ctx, first.ID, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.DeleteAccount(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if accounts, err := database.Accounts(ctx); err != nil || len(accounts) != 1 || accounts[0].ID != first.ID || accounts[0].Name != "renamed" {
+		t.Fatalf("accounts = %+v, %v", accounts, err)
+	}
+	_, missing := database.Account(ctx, second.ID)
+	for _, err := range []error{missing, database.DeleteAccount(ctx, second.ID), database.RenameAccount(ctx, second.ID, "free"), database.SaveCredentials(ctx, second.ID, model.Credentials{})} {
+		if !errors.Is(err, ErrAccountNotFound) {
+			t.Errorf("missing account error = %v", err)
+		}
+	}
+}
+
+func TestRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "usage.db")
 	first, second := open(t, path, testKey), open(t, path, testKey)
 	now := time.Unix(1_800_000_000, 0)
-	id, err := first.AddChatGPTAccount(ctx, "main", model.ChatGPTIdentity{AccountID: "acc", UserID: "user"}, model.ChatGPTTokens{}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := add(t, first, volcAccount).ID
 	acquire := func(database *DB, at time.Time) bool {
 		t.Helper()
-		acquired, err := database.AcquireChatGPTRefresh(ctx, id, at, at.Add(time.Minute))
+		acquired, err := database.AcquireRefresh(ctx, id, at, at.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,43 +211,10 @@ func TestChatGPTRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
 	if !acquire(second, now.Add(time.Minute)) {
 		t.Fatal("an expired lease must be available again")
 	}
-	if err := second.ReleaseChatGPTRefresh(ctx, id); err != nil {
+	if err := second.ReleaseRefresh(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if !acquire(first, now.Add(time.Minute)) {
 		t.Fatal("a released lease must be available again")
-	}
-	if err := first.DeleteChatGPTAccount(ctx, "missing"); !errors.Is(err, ErrAccountNotFound) {
-		t.Fatalf("delete missing = %v", err)
-	}
-}
-
-func TestHistorySurvivesRename(t *testing.T) {
-	ctx := context.Background()
-	database := open(t, filepath.Join(t.TempDir(), "usage.db"), testKey)
-	now := time.Unix(1_800_000_000, 0)
-	identity := model.ChatGPTIdentity{AccountID: "acc", UserID: "user"}
-	id, err := database.AddChatGPTAccount(ctx, "old", identity, model.ChatGPTTokens{}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	usage := []model.AccountUsage{{ID: id, Account: "old", Provider: "chatgpt", Periods: []model.Period{{Level: model.LevelWeekly, Percent: 50}}}}
-	if err := database.RecordUsage(ctx, now, usage); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.RenameChatGPTAccount(ctx, id, "new", now); err != nil {
-		t.Fatal(err)
-	}
-	var name string
-	if err := database.sql.QueryRow("SELECT name FROM usage_samples JOIN chatgpt_accounts ON id = account").Scan(&name); err != nil || name != "new" {
-		t.Fatalf("name = %q, %v", name, err)
-	}
-
-	// 删除后重新添加同一个登录，当成新账号。
-	if err := database.DeleteChatGPTAccount(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	if again, err := database.AddChatGPTAccount(ctx, "new", identity, model.ChatGPTTokens{}, now); err != nil || again == id {
-		t.Fatalf("ID = %q, %v", again, err)
 	}
 }

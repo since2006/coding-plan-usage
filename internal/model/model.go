@@ -1,7 +1,6 @@
 package model
 
 import (
-	"cmp"
 	"fmt"
 	"time"
 )
@@ -77,10 +76,9 @@ type Usage struct {
 	Periods   []Period
 }
 
-// AccountUsage is the normalized snapshot for one configured account.
+// AccountUsage is the normalized snapshot for one account.
 type AccountUsage struct {
-	// ID identifies accounts that can be renamed. It is empty for accounts from
-	// the configuration file, which are identified by their name.
+	// ID links stored data to the account. Account is its current name.
 	ID          string
 	Account     string
 	Provider    string
@@ -96,9 +94,6 @@ type AccountUsage struct {
 	// PlanError explains a failed lookup. It never invalidates Periods.
 	PlanError string
 }
-
-// Key identifies the account in stored data.
-func (u AccountUsage) Key() string { return cmp.Or(u.ID, u.Account) }
 
 func (u AccountUsage) Period(level string) (Period, bool) {
 	for _, period := range u.Periods {

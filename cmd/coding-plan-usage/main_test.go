@@ -31,9 +31,8 @@ func TestWeComBotServerExposesStatusPage(t *testing.T) {
 			Token:          "BotToken123",
 			EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
 		}}},
-		details: staticDetails,
-		status:  counter,
-		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		status: counter,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	handler, server, err := runtime.newWeComBotServer()
@@ -77,10 +76,9 @@ func TestWeComBotServerExposesUsagePage(t *testing.T) {
 			Token:          "BotToken123",
 			EncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
 		}}},
-		runner:  runner,
-		details: staticDetails,
-		status:  counter,
-		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		runner: runner,
+		status: counter,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	handler, server, err := runtime.newWeComBotServer()
@@ -146,16 +144,12 @@ func TestOnceRejectsVerboseWithoutDryRun(t *testing.T) {
 	}
 }
 
-func staticDetails(context.Context) []model.AccountDetail {
-	return []model.AccountDetail{{Account: "account-a", Invoice: &model.Invoice{AvailableCents: 29980}}}
-}
-
 type staticCollector struct {
 	usages []model.AccountUsage
 }
 
-func (collector staticCollector) Collect(context.Context) []model.AccountUsage {
-	return append([]model.AccountUsage(nil), collector.usages...)
+func (collector staticCollector) Collect(context.Context) ([]model.AccountUsage, error) {
+	return append([]model.AccountUsage(nil), collector.usages...), nil
 }
 
 type unusedSender struct{}

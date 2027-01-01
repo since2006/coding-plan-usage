@@ -15,13 +15,19 @@ import (
 	"time"
 
 	"coding-plan-usage/internal/collector"
-	"coding-plan-usage/internal/config"
+	"coding-plan-usage/internal/model"
 	"coding-plan-usage/internal/report"
 	persist "coding-plan-usage/internal/state"
 	"coding-plan-usage/internal/volc"
 	"coding-plan-usage/internal/wecom"
 	"coding-plan-usage/internal/zhipu"
 )
+
+type singleAccount model.Account
+
+func (account singleAccount) Accounts(context.Context) ([]model.Account, error) {
+	return []model.Account{model.Account(account)}, nil
+}
 
 func TestEndToEndCollectAggregateAndPush(t *testing.T) {
 	location, _ := time.LoadLocation("Asia/Shanghai")
@@ -69,7 +75,7 @@ func TestEndToEndCollectAggregateAndPush(t *testing.T) {
 		volc.WithEndpoint(apiServer.URL+"/"),
 		volc.WithNow(func() time.Time { return now }),
 	)
-	usageCollector := collector.New([]config.Account{{Name: "account-a", AccessKeyID: "AK", SecretAccessKey: "SK"}}, volcClient)
+	usageCollector := collector.New(singleAccount{ID: "id-1", Provider: model.ProviderVolcengine, Name: "account-a", Credentials: model.Credentials{AccessKeyID: "AK", SecretAccessKey: "SK"}}, volcClient)
 	renderer := report.NewRenderer(location, 90)
 	sender := wecom.New(webhookServer.URL)
 	store := persist.NewStore(filepath.Join(t.TempDir(), "state.json"))
@@ -133,7 +139,7 @@ func TestEndToEndCollectZhipuCreditQuotaAndPush(t *testing.T) {
 
 	zhipuClient := zhipu.NewClient(zhipu.WithEndpoint(apiServer.URL), zhipu.WithPlanEndpoint(apiServer.URL+"/plan"), zhipu.WithMaxAttempts(1))
 	usageCollector := collector.New(
-		[]config.Account{{Name: "zhipu-account", Provider: config.ProviderZhipu, APIKey: "zhipu-key"}},
+		singleAccount{ID: "id-1", Provider: model.ProviderZhipu, Name: "zhipu-account", Credentials: model.Credentials{APIKey: "zhipu-key"}},
 		nil,
 		collector.WithZhipuClient(zhipuClient),
 	)

@@ -1,7 +1,6 @@
 package state
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,8 +27,7 @@ type State struct {
 }
 
 type AlertRecord struct {
-	// AccountID 只有可以改名的账号才有，其他账号用名称区分。
-	AccountID      string    `json:"account_id,omitempty"`
+	AccountID      string    `json:"account_id"`
 	Account        string    `json:"account"`
 	Level          string    `json:"level"`
 	ResetTimestamp int64     `json:"reset_timestamp"`
@@ -109,14 +107,13 @@ func (store *Store) Save(value State) error {
 	return nil
 }
 
-// AlertKey identifies the alert for one quota window of an account, which is
-// given by its AccountUsage.Key.
-func AlertKey(accountKey string, period model.Period) string {
+// AlertKey identifies the alert for one quota window of an account.
+func AlertKey(accountID string, period model.Period) string {
 	reset := strconv.FormatInt(period.ResetTimestamp, 10)
 	if period.ResetTimestamp <= 0 {
 		reset = "no-reset"
 	}
-	sum := sha256.Sum256([]byte(accountKey + "\x00" + period.Level + "\x00" + reset))
+	sum := sha256.Sum256([]byte(accountID + "\x00" + period.Level + "\x00" + reset))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -130,7 +127,7 @@ func NewHighPeriods(value State, usages []model.AccountUsage, threshold float64)
 			if period.Percent <= threshold {
 				continue
 			}
-			if alreadyNotified(value, usage.Key(), period) {
+			if alreadyNotified(value, usage.ID, period) {
 				continue
 			}
 			records = append(records, AlertRecord{
@@ -144,15 +141,15 @@ func NewHighPeriods(value State, usages []model.AccountUsage, threshold float64)
 	return records
 }
 
-func alreadyNotified(value State, accountKey string, period model.Period) bool {
-	if _, exists := value.Alerts[AlertKey(accountKey, period)]; exists {
+func alreadyNotified(value State, accountID string, period model.Period) bool {
+	if _, exists := value.Alerts[AlertKey(accountID, period)]; exists {
 		return true
 	}
 	if period.ResetTimestamp <= 0 {
 		return false
 	}
 	for _, record := range value.Alerts {
-		if cmp.Or(record.AccountID, record.Account) != accountKey || record.Level != period.Level || record.ResetTimestamp <= 0 {
+		if record.AccountID != accountID || record.Level != period.Level || record.ResetTimestamp <= 0 {
 			continue
 		}
 		drift := time.Duration(record.ResetTimestamp-period.ResetTimestamp) * time.Second
@@ -175,7 +172,7 @@ func MarkHighPeriods(value *State, usages []model.AccountUsage, threshold float6
 			if period.Percent <= threshold {
 				continue
 			}
-			value.Alerts[AlertKey(usage.Key(), period)] = AlertRecord{
+			value.Alerts[AlertKey(usage.ID, period)] = AlertRecord{
 				AccountID:      usage.ID,
 				Account:        usage.Account,
 				Level:          period.Level,
@@ -196,7 +193,7 @@ func RearmAndPrune(value *State, usages []model.AccountUsage, threshold float64,
 		}
 		for _, period := range usage.Periods {
 			if period.ResetTimestamp <= 0 && period.Percent <= threshold {
-				key := AlertKey(usage.Key(), period)
+				key := AlertKey(usage.ID, period)
 				if _, exists := value.Alerts[key]; exists {
 					delete(value.Alerts, key)
 					changed = true

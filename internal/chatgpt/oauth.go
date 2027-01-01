@@ -2,6 +2,7 @@ package chatgpt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -79,7 +80,7 @@ type tokenResponse struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-func (client *Client) exchange(ctx context.Context, code, verifier string) (model.ChatGPTIdentity, model.ChatGPTTokens, error) {
+func (client *Client) exchange(ctx context.Context, code, verifier string) (model.ChatGPTLogin, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"client_id":     {clientID},
@@ -89,40 +90,43 @@ func (client *Client) exchange(ctx context.Context, code, verifier string) (mode
 	}
 	response, err := client.requestTokens(ctx, "application/x-www-form-urlencoded", []byte(form.Encode()))
 	if err != nil {
-		return model.ChatGPTIdentity{}, model.ChatGPTTokens{}, fmt.Errorf("换取 ChatGPT 凭证失败: %w", err)
+		return model.ChatGPTLogin{}, fmt.Errorf("换取 ChatGPT 凭证失败: %w", err)
 	}
 	if response.AccessToken == "" || response.RefreshToken == "" {
-		return model.ChatGPTIdentity{}, model.ChatGPTTokens{}, errors.New("ChatGPT 没有返回完整的凭证")
+		return model.ChatGPTLogin{}, errors.New("ChatGPT 没有返回完整的凭证")
 	}
-	identity, err := parseIdentity(response.IDToken)
-	return identity, client.newTokens(response), err
+	login, err := parseIdentity(response.IDToken)
+	if err != nil {
+		return model.ChatGPTLogin{}, err
+	}
+	login.AccessToken, login.RefreshToken = response.AccessToken, response.RefreshToken
+	login.ExpiresAt = client.expiryOf(response.AccessToken)
+	return login, nil
 }
 
 // refresh trades the refresh token for new tokens. The old refresh token is
-// void afterwards, so the result must be stored. Identity fields are empty when
-// the response does not repeat them.
-func (client *Client) refresh(ctx context.Context, refreshToken string) (model.ChatGPTIdentity, model.ChatGPTTokens, error) {
+// void afterwards, so the result must be stored.
+func (client *Client) refresh(ctx context.Context, login model.ChatGPTLogin) (model.ChatGPTLogin, error) {
 	payload, err := json.Marshal(map[string]string{
 		"grant_type":    "refresh_token",
 		"client_id":     clientID,
-		"refresh_token": refreshToken,
+		"refresh_token": login.RefreshToken,
 	})
 	if err != nil {
-		return model.ChatGPTIdentity{}, model.ChatGPTTokens{}, err
+		return model.ChatGPTLogin{}, err
 	}
 	response, err := client.requestTokens(ctx, "application/json", payload)
 	if err != nil {
-		return model.ChatGPTIdentity{}, model.ChatGPTTokens{}, err
+		return model.ChatGPTLogin{}, err
 	}
 	if response.AccessToken == "" {
-		return model.ChatGPTIdentity{}, model.ChatGPTTokens{}, errors.New("刷新 ChatGPT 凭证时没有返回 access token")
+		return model.ChatGPTLogin{}, errors.New("刷新 ChatGPT 凭证时没有返回 access token")
 	}
-	tokens := client.newTokens(response)
-	if tokens.RefreshToken == "" {
-		tokens.RefreshToken = refreshToken
+	login.AccessToken, login.ExpiresAt = response.AccessToken, client.expiryOf(response.AccessToken)
+	if response.RefreshToken != "" {
+		login.RefreshToken = response.RefreshToken
 	}
-	identity, _ := parseIdentity(response.IDToken)
-	return identity, tokens, nil
+	return login, nil
 }
 
 func (client *Client) requestTokens(ctx context.Context, contentType string, payload []byte) (tokenResponse, error) {
@@ -188,49 +192,35 @@ func safeCode(code string) string {
 	return code
 }
 
-func (client *Client) newTokens(response tokenResponse) model.ChatGPTTokens {
-	tokens := model.ChatGPTTokens{
-		AccessToken:  response.AccessToken,
-		RefreshToken: response.RefreshToken,
-		ExpiresAt:    client.now().Add(fallbackTokenLifetime),
-	}
+func (client *Client) expiryOf(accessToken string) time.Time {
 	var claims struct {
 		ExpiresAt int64 `json:"exp"`
 	}
-	if decodeClaims(response.AccessToken, &claims) == nil && claims.ExpiresAt > 0 {
-		tokens.ExpiresAt = time.Unix(claims.ExpiresAt, 0)
+	if decodeClaims(accessToken, &claims) == nil && claims.ExpiresAt > 0 {
+		return time.Unix(claims.ExpiresAt, 0)
 	}
-	return tokens
+	return client.now().Add(fallbackTokenLifetime)
 }
 
 // parseIdentity reads the ID token without checking its signature: it always
 // comes directly from OpenAI over TLS.
-func parseIdentity(idToken string) (model.ChatGPTIdentity, error) {
+func parseIdentity(idToken string) (model.ChatGPTLogin, error) {
 	var claims struct {
 		Subject string `json:"sub"`
 		Email   string `json:"email"`
 		Auth    struct {
 			AccountID string `json:"chatgpt_account_id"`
 			UserID    string `json:"chatgpt_user_id"`
-			PlanType  string `json:"chatgpt_plan_type"`
 		} `json:"https://api.openai.com/auth"`
 	}
 	if err := decodeClaims(idToken, &claims); err != nil {
-		return model.ChatGPTIdentity{}, err
+		return model.ChatGPTLogin{}, err
 	}
-	identity := model.ChatGPTIdentity{
-		AccountID: claims.Auth.AccountID,
-		UserID:    claims.Auth.UserID,
-		Email:     claims.Email,
-		PlanType:  claims.Auth.PlanType,
+	login := model.ChatGPTLogin{AccountID: claims.Auth.AccountID, UserID: cmp.Or(claims.Auth.UserID, claims.Subject), Email: claims.Email}
+	if login.AccountID == "" || login.UserID == "" {
+		return model.ChatGPTLogin{}, errors.New("登录信息里没有 ChatGPT 账号标识")
 	}
-	if identity.UserID == "" {
-		identity.UserID = claims.Subject
-	}
-	if identity.AccountID == "" || identity.UserID == "" {
-		return model.ChatGPTIdentity{}, errors.New("登录信息里没有 ChatGPT 账号标识")
-	}
-	return identity, nil
+	return login, nil
 }
 
 func decodeClaims(token string, claims any) error {

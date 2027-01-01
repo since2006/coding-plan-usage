@@ -3,18 +3,20 @@ package collector
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
-	"coding-plan-usage/internal/config"
 	"coding-plan-usage/internal/model"
 )
 
 // PreviewInvoices prepares, without submitting, one invoice for every account.
-func (collector *Collector) PreviewInvoices(ctx context.Context) []model.InvoicePreview {
-	previews := make([]model.InvoicePreview, len(collector.accounts))
-	collector.forEachAccount(func(index int, account config.Account) {
-		preview := model.InvoicePreview{Account: account.Name}
+func (collector *Collector) PreviewInvoices(ctx context.Context) ([]model.InvoicePreview, error) {
+	accounts, err := collector.billedAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	previews := make([]model.InvoicePreview, len(accounts))
+	collector.forEach(accounts, func(index int, account model.Account) {
+		preview := model.InvoicePreview{ID: account.ID, Account: account.Name}
 		draft, err := collector.prepareInvoice(ctx, account)
 		var blocked *model.InvoiceBlockedError
 		switch {
@@ -27,41 +29,46 @@ func (collector *Collector) PreviewInvoices(ctx context.Context) []model.Invoice
 		}
 		previews[index] = preview
 	})
-	return previews
+	return previews, nil
 }
 
-func (collector *Collector) prepareInvoice(ctx context.Context, account config.Account) (*model.InvoiceDraft, error) {
-	switch provider := providerOf(account); {
-	case provider == config.ProviderVolcengine && collector.volcClient != nil:
+func (collector *Collector) prepareInvoice(ctx context.Context, account model.Account) (*model.InvoiceDraft, error) {
+	switch {
+	case account.Provider == model.ProviderVolcengine && collector.volcClient != nil:
 		return collector.volcClient.PrepareInvoice(ctx, account.AccessKeyID, account.SecretAccessKey)
-	case provider == config.ProviderZhipu && collector.zhipuClient != nil:
+	case account.Provider == model.ProviderZhipu && collector.zhipuClient != nil:
 		return collector.zhipuClient.PrepareInvoice(ctx, account.APIKey)
 	default:
-		return nil, fmt.Errorf("账号平台 %q 没有可用的客户端", provider)
+		return nil, unsupported(account)
 	}
 }
 
-func (collector *Collector) submitInvoice(ctx context.Context, account config.Account, draft model.InvoiceDraft, agreedAt time.Time) (string, error) {
-	switch provider := providerOf(account); {
-	case provider == config.ProviderVolcengine && collector.volcClient != nil:
+func (collector *Collector) submitInvoice(ctx context.Context, account model.Account, draft model.InvoiceDraft, agreedAt time.Time) (string, error) {
+	switch {
+	case account.Provider == model.ProviderVolcengine && collector.volcClient != nil:
 		return collector.volcClient.SubmitInvoice(ctx, account.AccessKeyID, account.SecretAccessKey, draft, agreedAt)
-	case provider == config.ProviderZhipu && collector.zhipuClient != nil:
+	case account.Provider == model.ProviderZhipu && collector.zhipuClient != nil:
 		return "", collector.zhipuClient.SubmitInvoice(ctx, account.APIKey, draft)
 	default:
-		return "", fmt.Errorf("账号平台 %q 没有可用的客户端", provider)
+		return "", unsupported(account)
 	}
 }
 
 // SubmitInvoices applies for real invoices for exactly the accounts in
-// confirmed, using the drafts the person confirmed.
-func (collector *Collector) SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) []model.InvoiceResult {
-	results := make([]*model.InvoiceResult, len(collector.accounts))
-	collector.forEachAccount(func(index int, account config.Account) {
-		draft, selected := confirmed[account.Name]
+// confirmed, using the drafts the person confirmed. confirmed is keyed by
+// account ID. After an error nothing was submitted.
+func (collector *Collector) SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) ([]model.InvoiceResult, error) {
+	accounts, err := collector.billedAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]*model.InvoiceResult, len(accounts))
+	collector.forEach(accounts, func(index int, account model.Account) {
+		draft, selected := confirmed[account.ID]
 		if !selected {
 			return
 		}
-		result := &model.InvoiceResult{Account: account.Name, Outcome: model.InvoiceSubmitted}
+		result := &model.InvoiceResult{ID: account.ID, Account: account.Name, Outcome: model.InvoiceSubmitted}
 		applicationNo, err := collector.submitInvoice(ctx, account, draft, agreedAt)
 		result.ApplicationNo = applicationNo
 		if err != nil {
@@ -81,5 +88,5 @@ func (collector *Collector) SubmitInvoices(ctx context.Context, confirmed map[st
 			submitted = append(submitted, *result)
 		}
 	}
-	return submitted
+	return submitted, nil
 }

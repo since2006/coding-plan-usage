@@ -40,9 +40,7 @@ const pageTemplate = `{{define "accounts"}}<!doctype html>
     <nav aria-label="页面操作">
       <a href="/accounts">刷新</a>
       <a href="/usage">用量汇总</a>
-      {{- if .CanChatGPT}}
-      <a href="/accounts/chatgpt">ChatGPT 账号</a>
-      {{- end}}
+      <a href="/accounts/manage">管理账号</a>
       {{- if .CanInvoice}}
       <a class="primary" href="/accounts/invoice">一键开票</a>
       {{- end}}
@@ -87,42 +85,53 @@ const pageTemplate = `{{define "accounts"}}<!doctype html>
 </html>
 {{end}}`
 
-var templates = template.Must(template.New("").Parse(styleTemplate + pageTemplate + invoiceTemplates + chatGPTTemplates))
+var templates = template.Must(template.New("").Funcs(template.FuncMap{
+	"provider": model.ProviderLabel,
+	"level":    model.LevelLabel,
+	"percent":  model.FormatPercent,
+}).Parse(styleTemplate + pageTemplate + invoiceTemplates + manageTemplates))
 
-// Query returns the current details of every configured account.
-type Query func(ctx context.Context) []model.AccountDetail
+// Query returns the current details of every account that has a plan.
+type Query func(ctx context.Context) ([]model.AccountDetail, error)
 
 // authPasswordHash is the hex SHA-256 of the Basic Auth password, injected at
 // build time with -ldflags "-X". The repository is public, so it must not be
 // committed. While it is empty every login is rejected.
 var authPasswordHash string
 
+// Options are what the pages need. Location, Logger and Now have defaults.
+type Options struct {
+	Query Query
+	// Invoicer 为空时不提供开票页面。
+	Invoicer Invoicer
+	Store    Store
+	ChatGPT  Authorizer
+	// CheckUsage 在保存账号后立即查询一次用量。
+	CheckUsage func(ctx context.Context, account model.Account) model.AccountUsage
+	Location   *time.Location
+	Logger     *slog.Logger
+	Now        func() time.Time
+}
+
 type Handler struct {
-	query    Query
-	location *time.Location
-	logger   *slog.Logger
-	now      func() time.Time
+	query      Query
+	store      Store
+	chatGPT    Authorizer
+	checkUsage func(ctx context.Context, account model.Account) model.AccountUsage
+	location   *time.Location
+	logger     *slog.Logger
+	now        func() time.Time
 
 	passwordHash string
 	invoicer     Invoicer
 	invoicing    invoicingState
 
-	// chatGPT 为空时不提供 ChatGPT 授权页面。
-	chatGPT ChatGPTManager
 	// formToken 每次启动随机生成，写在本站表单里用来识别伪造的提交。
 	formToken string
 }
 
-type Option func(*Handler)
-
-// WithChatGPT enables the page that authorizes ChatGPT accounts.
-func WithChatGPT(manager ChatGPTManager) Option {
-	return func(handler *Handler) { handler.chatGPT = manager }
-}
-
 type page struct {
 	CanInvoice      bool
-	CanChatGPT      bool
 	GeneratedAt     string
 	TotalAvailable  string
 	InvoiceFailures int
@@ -142,25 +151,31 @@ type row struct {
 	InvoiceNote               string
 }
 
-// NewHandler serves the accounts page. A nil invoicer disables invoicing.
-func NewHandler(query Query, invoicer Invoicer, location *time.Location, logger *slog.Logger, now func() time.Time, options ...Option) (*Handler, error) {
-	if query == nil {
+func NewHandler(options Options) (*Handler, error) {
+	if options.Query == nil {
 		return nil, errors.New("账号信息查询函数不能为空")
 	}
-	if location == nil {
-		location = time.Local
+	if options.Location == nil {
+		options.Location = time.Local
 	}
-	if logger == nil {
-		logger = slog.Default()
+	if options.Logger == nil {
+		options.Logger = slog.Default()
 	}
-	if now == nil {
-		now = time.Now
+	if options.Now == nil {
+		options.Now = time.Now
 	}
-	handler := &Handler{query: query, invoicer: invoicer, location: location, logger: logger, now: now, passwordHash: authPasswordHash, formToken: rand.Text()}
-	for _, option := range options {
-		option(handler)
-	}
-	return handler, nil
+	return &Handler{
+		query:        options.Query,
+		store:        options.Store,
+		chatGPT:      options.ChatGPT,
+		checkUsage:   options.CheckUsage,
+		location:     options.Location,
+		logger:       options.Logger,
+		now:          options.Now,
+		passwordHash: authPasswordHash,
+		invoicer:     options.Invoicer,
+		formToken:    rand.Text(),
+	}, nil
 }
 
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -174,8 +189,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		handler.serveInvoice(writer, request)
 		return
 	}
-	if request.URL.Path == ChatGPTPath && handler.chatGPT != nil {
-		handler.serveChatGPT(writer, request)
+	if request.URL.Path == ManagePath {
+		handler.serveManage(writer, request)
 		return
 	}
 	if request.URL.Path != Path {
@@ -190,7 +205,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 	ctx, cancel := context.WithTimeout(request.Context(), queryTimeout)
 	defer cancel()
-	details := handler.query(ctx)
+	details, err := handler.query(ctx)
+	if err != nil {
+		handler.logger.Error("读取账号失败", "error", err)
+		handler.render(writer, http.StatusInternalServerError, "manage-error", err.Error())
+		return
+	}
 	for _, detail := range details {
 		// 页面只显示“查询失败”，具体原因留在日志里。
 		if detail.PlanError != "" {
@@ -229,7 +249,7 @@ func (handler *Handler) authorized(request *http.Request) bool {
 func (handler *Handler) buildPage(details []model.AccountDetail) page {
 	now := handler.now().In(handler.location)
 	details = append([]model.AccountDetail(nil), details...)
-	// 最早到期的排在最前，没有到期日期的排在最后，其余保持配置顺序。
+	// 最早到期的排在最前，没有到期日期的排在最后，其余保持添加顺序。
 	sort.SliceStable(details, func(left, right int) bool {
 		leftPlan, rightPlan := details[left].Plan, details[right].Plan
 		if leftPlan == nil || rightPlan == nil {
@@ -238,7 +258,7 @@ func (handler *Handler) buildPage(details []model.AccountDetail) page {
 		return leftPlan.EndAt.Before(rightPlan.EndAt)
 	})
 
-	result := page{CanInvoice: handler.invoicer != nil, CanChatGPT: handler.chatGPT != nil, GeneratedAt: now.Format("2006-01-02 15:04:05 MST"), NextExpiry: "—"}
+	result := page{CanInvoice: handler.invoicer != nil, GeneratedAt: now.Format("2006-01-02 15:04:05 MST"), NextExpiry: "—"}
 	var totalCents int64
 	for _, detail := range details {
 		current := row{Account: detail.Account, PlanFailed: detail.PlanError != "", InvoiceFailed: detail.InvoiceError != ""}

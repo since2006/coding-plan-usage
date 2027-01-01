@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -48,6 +47,8 @@ func run(arguments []string) int {
 		return runOnce(arguments[1:])
 	case "validate":
 		return runValidate(arguments[1:])
+	case "import":
+		return runImport(arguments[1:])
 	case "help", "-h", "--help":
 		printUsage(os.Stdout)
 		return 0
@@ -250,50 +251,24 @@ func runValidate(arguments []string) int {
 		return 1
 	}
 	printWarnings(result.Warnings)
-	fmt.Printf("配置有效：%d 个账号，轮询间隔 %s，每日推送 %s %s\n", len(result.Config.Accounts), result.Config.PollInterval, result.Config.Schedule.Timezone, strings.Join(result.Config.Schedule.DailyAt, ", "))
+	fmt.Printf("配置有效：轮询间隔 %s，每日推送 %s %s\n", result.Config.PollInterval, result.Config.Schedule.Timezone, strings.Join(result.Config.Schedule.DailyAt, ", "))
 	return 0
 }
 
 type applicationRuntime struct {
-	config   config.Config
-	runner   *app.Runner
-	details  accountspage.Query
-	invoicer accountspage.Invoicer
-	database *database.DB
-	// chatGPT 为空表示没有配置 chatgpt.encryption_key。
-	chatGPT *chatgpt.Manager
-	status  *statuspage.Counter
-	logger  *slog.Logger
+	config    config.Config
+	runner    *app.Runner
+	collector *collector.Collector
+	database  *database.DB
+	chatGPT   *chatgpt.Manager
+	status    *statuspage.Counter
+	logger    *slog.Logger
 }
 
 func (runtime *applicationRuntime) close() {
 	if err := runtime.database.Close(); err != nil {
 		runtime.logger.Warn("关闭数据库失败", "error", err)
 	}
-}
-
-// openChatGPT returns nil when ChatGPT is not configured.
-func openChatGPT(ctx context.Context, cfg config.Config, db *database.DB, logger *slog.Logger) (*chatgpt.Manager, error) {
-	if !cfg.ChatGPT.Enabled() {
-		return nil, nil
-	}
-	names := make([]string, len(cfg.Accounts))
-	for index, account := range cfg.Accounts {
-		names[index] = account.Name
-	}
-	authorized, err := db.ChatGPTAccounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, account := range authorized {
-		if slices.Contains(names, account.Name) {
-			return nil, fmt.Errorf("配置文件里的账号名称 %q 与已授权的 ChatGPT 账号重复，请修改配置", account.Name)
-		}
-	}
-	if proxy := cfg.ChatGPT.Proxy; proxy != nil {
-		logger.Info("ChatGPT 请求使用代理", "scheme", proxy.Scheme, "address", proxy.Host)
-	}
-	return chatgpt.NewManager(chatgpt.NewClient(cfg.ChatGPT.Proxy), db, names, logger), nil
 }
 
 func buildRuntime(configPath string) (*applicationRuntime, error) {
@@ -305,7 +280,7 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 	cfg := result.Config
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	db, err := database.Open(context.Background(), cfg.Database.File, cfg.ChatGPT.Key)
+	db, err := database.Open(context.Background(), cfg.Database.File, cfg.Database.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -315,18 +290,18 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 			_ = db.Close()
 		}
 	}()
-	chatGPT, err := openChatGPT(context.Background(), cfg, db, logger)
+	// 密钥不对时在启动阶段就报错，而不是每次轮询都失败。
+	accounts, err := db.Accounts(context.Background())
 	if err != nil {
 		return nil, err
 	}
-
-	volcClient := volc.NewClient()
-	zhipuClient := zhipu.NewClient()
-	collectorOptions := []collector.Option{collector.WithZhipuClient(zhipuClient)}
-	if chatGPT != nil {
-		collectorOptions = append(collectorOptions, collector.WithChatGPTClient(chatGPT))
+	logger.Info("已读取账号", "count", len(accounts), "database", cfg.Database.File)
+	if proxy := cfg.ChatGPT.Proxy; proxy != nil {
+		logger.Info("ChatGPT 请求使用代理", "scheme", proxy.Scheme, "address", proxy.Host)
 	}
-	usageCollector := collector.New(cfg.Accounts, volcClient, collectorOptions...)
+
+	chatGPT := chatgpt.NewManager(chatgpt.NewClient(cfg.ChatGPT.Proxy), db, logger)
+	usageCollector := collector.New(db, volc.NewClient(), collector.WithZhipuClient(zhipu.NewClient()), collector.WithChatGPTClient(chatGPT))
 	renderer := report.NewRenderer(cfg.Location, cfg.Alert.ThresholdPercent)
 	targets := make([]notify.Target, 0, 2)
 	if cfg.WeCom.WebhookURL != "" {
@@ -354,14 +329,13 @@ func buildRuntime(configPath string) (*applicationRuntime, error) {
 	}
 	built = true
 	return &applicationRuntime{
-		config:   cfg,
-		runner:   runner,
-		details:  usageCollector.CollectDetails,
-		invoicer: usageCollector,
-		database: db,
-		chatGPT:  chatGPT,
-		status:   statusCounter,
-		logger:   logger,
+		config:    cfg,
+		runner:    runner,
+		collector: usageCollector,
+		database:  db,
+		chatGPT:   chatGPT,
+		status:    statusCounter,
+		logger:    logger,
 	}, nil
 }
 
@@ -386,11 +360,15 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	if err != nil {
 		return nil, nil, err
 	}
-	var accountsOptions []accountspage.Option
-	if runtime.chatGPT != nil {
-		accountsOptions = append(accountsOptions, accountspage.WithChatGPT(runtime.chatGPT))
-	}
-	accountsHandler, err := accountspage.NewHandler(runtime.details, runtime.invoicer, runtime.config.Location, runtime.logger, nil, accountsOptions...)
+	accountsHandler, err := accountspage.NewHandler(accountspage.Options{
+		Query:      runtime.collector.CollectDetails,
+		Invoicer:   runtime.collector,
+		Store:      runtime.database,
+		ChatGPT:    runtime.chatGPT,
+		CheckUsage: runtime.collector.CollectAccount,
+		Location:   runtime.config.Location,
+		Logger:     runtime.logger,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -407,7 +385,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	mux.Handle(usagepage.Path, usageHandler)
 	mux.Handle(accountspage.Path, accountsHandler)
 	mux.Handle(accountspage.InvoicePath, accountsHandler)
-	mux.Handle(accountspage.ChatGPTPath, accountsHandler)
+	mux.Handle(accountspage.ManagePath, accountsHandler)
 	server := &http.Server{
 		Addr:              bot.ListenAddress,
 		Handler:           mux,
@@ -433,4 +411,5 @@ func printUsage(output *os.File) {
 	fmt.Fprintln(output, "  coding-plan-usage run      --config config.yaml")
 	fmt.Fprintln(output, "  coding-plan-usage once     --config config.yaml [--dry-run [--verbose]]")
 	fmt.Fprintln(output, "  coding-plan-usage validate --config config.yaml")
+	fmt.Fprintln(output, "  coding-plan-usage import   --config config.yaml --from config.old.yaml")
 }

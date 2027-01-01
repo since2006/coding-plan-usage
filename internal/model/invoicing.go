@@ -14,6 +14,7 @@ type InvoiceDraft struct {
 // InvoicePreview is either a draft that can be submitted or the reason why the
 // account cannot be invoiced automatically.
 type InvoicePreview struct {
+	ID      string
 	Account string
 	Draft   *InvoiceDraft
 	Blocked string
@@ -32,6 +33,7 @@ const (
 )
 
 type InvoiceResult struct {
+	ID            string
 	Account       string
 	Outcome       InvoiceOutcome
 	ApplicationNo string

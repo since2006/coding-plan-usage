@@ -20,7 +20,7 @@ func TestLoadValidConfigAndResolveStatePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if len(result.Warnings) != 0 {
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "wecom.bot") {
 		t.Fatalf("warnings = %v", result.Warnings)
 	}
 	if got, want := result.Config.PollInterval, 10*time.Minute; got != want {
@@ -32,8 +32,8 @@ func TestLoadValidConfigAndResolveStatePath(t *testing.T) {
 	if got, want := result.Config.DailyTimes, []DailyTime{{Hour: 9, Minute: 0}}; len(got) != len(want) || got[0] != want[0] {
 		t.Fatalf("DailyTimes = %+v, want %+v", got, want)
 	}
-	if got := result.Config.Accounts[0].Provider; got != ProviderVolcengine {
-		t.Fatalf("default provider = %q, want %q", got, ProviderVolcengine)
+	if got, want := result.Config.Database.File, filepath.Join(directory, "data/usage.db"); got != want || len(result.Config.Database.Key) != 32 {
+		t.Fatalf("Database = %+v, want file %q", result.Config.Database, want)
 	}
 }
 
@@ -79,24 +79,6 @@ func TestLoadRejectsScalarDailyTime(t *testing.T) {
 	_, err := Load(path)
 	if err == nil || !strings.Contains(err.Error(), "cannot unmarshal") {
 		t.Fatalf("Load() error = %v, want list type error", err)
-	}
-}
-
-func TestLoadSupportsMixedVolcengineAndZhipuAccounts(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	writeConfig(t, path, mixedProviderConfig)
-	result, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if got, want := result.Config.Accounts[0].Provider, ProviderVolcengine; got != want {
-		t.Fatalf("first provider = %q, want %q", got, want)
-	}
-	if got, want := result.Config.Accounts[1].Provider, ProviderZhipu; got != want {
-		t.Fatalf("second provider = %q, want %q", got, want)
-	}
-	if got := result.Config.Accounts[1].APIKey; got != "zhipu-key" {
-		t.Fatalf("zhipu api key = %q", got)
 	}
 }
 
@@ -201,72 +183,13 @@ func TestLoadRejectsInvalidNotificationConfig(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsInvalidProviderCredentials(t *testing.T) {
-	tests := []struct {
-		name    string
-		account string
-		want    string
-	}{
-		{
-			name:    "unknown provider",
-			account: "  - name: bad\n    provider: unknown\n    api_key: key\n",
-			want:    "provider 必须为",
-		},
-		{
-			name:    "zhipu missing api key",
-			account: "  - name: bad\n    provider: zhipu\n",
-			want:    "api_key 不能为空",
-		},
-		{
-			name:    "zhipu mixed credentials",
-			account: "  - name: bad\n    provider: zhipu\n    api_key: key\n    access_key_id: AK\n",
-			want:    "不能配置 access_key_id",
-		},
-		{
-			name:    "volcengine api key",
-			account: "  - name: bad\n    provider: volcengine\n    access_key_id: AK\n    secret_access_key: SK\n    api_key: key\n",
-			want:    "火山账号不能配置 api_key",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			content := "version: 1\naccounts:\n" + test.account + configTail
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			writeConfig(t, path, content)
-			_, err := Load(path)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("Load() error = %v, want substring %q", err, test.want)
-			}
-		})
-	}
-}
-
-func TestLoadRejectsDuplicateAccountAndUnknownField(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-		want    string
-	}{
-		{
-			name:    "duplicate account",
-			content: strings.Replace(validConfig, "accounts:\n", "accounts:\n  - name: account-a\n    access_key_id: AK2\n    secret_access_key: SK2\n", 1),
-			want:    "重复",
-		},
-		{
-			name:    "unknown field",
-			content: validConfig + "unknown: true\n",
-			want:    "field unknown not found",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			writeConfig(t, path, test.content)
-			_, err := Load(path)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("Load() error = %v, want substring %q", err, test.want)
-			}
-		})
+func TestLoadRejectsUnknownAndMovedFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, field := range []string{"unknown: true", "accounts: []", "chatgpt:\n  encryption_key: x"} {
+		writeConfig(t, path, validConfig+field+"\n")
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("%s: Load() error = %v", field, err)
+		}
 	}
 }
 
@@ -280,7 +203,7 @@ func TestLoadWarnsOnBroadPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "chmod 600") {
+	if !strings.Contains(strings.Join(result.Warnings, "\n"), "chmod 600") {
 		t.Fatalf("warnings = %v", result.Warnings)
 	}
 }
@@ -292,76 +215,45 @@ func writeConfig(t *testing.T, path, content string) {
 	}
 }
 
-const testEncryptionKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-
 func TestLoadDatabaseAndChatGPT(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "config.yaml")
-	load := func(extra string) (LoadResult, error) {
+	load := func(old, new string) (LoadResult, error) {
 		t.Helper()
-		writeConfig(t, path, validConfig+extra)
+		writeConfig(t, path, strings.Replace(validConfig, old, new, 1))
 		return Load(path)
 	}
+	const key = "  encryption_key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\n"
 
-	// 旧配置不需要修改：数据库默认放在状态文件旁边，ChatGPT 保持关闭。
-	result, err := load("")
+	result, err := load(key, key+"  file: history/a.db\nchatgpt:\n  proxy_url: socks5h://user:p%40ss@127.0.0.1:1080\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := result.Config.Database.File, filepath.Join(directory, "data/usage.db"); got != want || result.Config.ChatGPT.Enabled() {
-		t.Fatalf("Database.File = %q, want %q, chatgpt = %t", got, want, result.Config.ChatGPT.Enabled())
+	proxy := result.Config.ChatGPT.Proxy
+	password, _ := proxy.User.Password()
+	if got, want := result.Config.Database.File, filepath.Join(directory, "history/a.db"); got != want || proxy.Scheme != "socks5h" || password != "p@ss" {
+		t.Fatalf("Database.File = %q, proxy = %v", got, proxy)
 	}
-
-	result, err = load("database:\n  file: history/a.db\nchatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5h://user:p%40ss@127.0.0.1:1080\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	chatGPT := result.Config.ChatGPT
-	password, _ := chatGPT.Proxy.User.Password()
-	if got, want := result.Config.Database.File, filepath.Join(directory, "history/a.db"); got != want || !chatGPT.Enabled() || chatGPT.Proxy.Scheme != "socks5h" || password != "p@ss" {
-		t.Fatalf("Database.File = %q, chatgpt = %+v", got, chatGPT)
-	}
-	if warnings := strings.Join(result.Warnings, "\n"); !strings.Contains(warnings, "wecom.bot") {
-		t.Fatalf("warnings = %q", warnings)
-	}
-
 	for _, scheme := range []string{"http", "https", "socks5"} {
-		if _, err := load("chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: " + scheme + "://127.0.0.1:1080\n"); err != nil {
+		if _, err := load(key, key+"chatgpt:\n  proxy_url: "+scheme+"://127.0.0.1:1080\n"); err != nil {
 			t.Errorf("%s proxy: %v", scheme, err)
 		}
 	}
-	for name, test := range map[string]struct{ extra, want string }{
-		"short key":         {"chatgpt:\n  encryption_key: c2hvcnQ=\n", "encryption_key"},
-		"proxy without key": {"chatgpt:\n  proxy_url: socks5://127.0.0.1:1080\n", "encryption_key"},
-		"unknown scheme":    {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socket5m://u:hidden@127.0.0.1:1080\n", "socks5h"},
-		"missing port":      {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5://u:hidden@127.0.0.1\n", "端口"},
-		"unescaped":         {"chatgpt:\n  encryption_key: " + testEncryptionKey + "\n  proxy_url: socks5://u:hidden%zz@127.0.0.1:1080\n", "URL 编码"},
-		"same file":         {"database:\n  file: data/state.json\n", "同一个文件"},
+	for name, test := range map[string]struct{ database, want string }{
+		"missing key":    {"  file: a.db\n", "encryption_key"},
+		"short key":      {"  encryption_key: c2hvcnQ=\n", "encryption_key"},
+		"unknown scheme": {key + "chatgpt:\n  proxy_url: socket5m://u:hidden@127.0.0.1:1080\n", "socks5h"},
+		"missing port":   {key + "chatgpt:\n  proxy_url: socks5://u:hidden@127.0.0.1\n", "端口"},
+		"unescaped":      {key + "chatgpt:\n  proxy_url: socks5://u:hidden%zz@127.0.0.1:1080\n", "URL 编码"},
+		"same file":      {key + "  file: data/state.json\n", "同一个文件"},
 	} {
-		if _, err := load(test.extra); err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "hidden") {
+		if _, err := load(key, test.database); err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "hidden") {
 			t.Errorf("%s: error = %v, want %q", name, err, test.want)
 		}
 	}
 }
 
-func TestLoadAllowsOnlyChatGPTAccountsButNotInYAML(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	chatGPT := "chatgpt:\n  encryption_key: " + testEncryptionKey + "\n"
-	writeConfig(t, path, "version: 1\n"+configTail+chatGPT)
-	if _, err := Load(path); err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	writeConfig(t, path, "version: 1\naccounts:\n  - name: gpt\n    provider: chatgpt\n"+configTail+chatGPT)
-	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "/accounts/chatgpt") {
-		t.Fatalf("Load() error = %v", err)
-	}
-}
-
 const validConfig = `version: 1
-accounts:
-  - name: account-a
-    access_key_id: AK
-    secret_access_key: SK
 wecom:
   webhook_url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test
 schedule:
@@ -373,28 +265,6 @@ alert:
   threshold_percent: 90
 state:
   file: ./data/state.json
-`
-
-const mixedProviderConfig = `version: 1
-accounts:
-  - name: volc
-    provider: volcengine
-    access_key_id: AK
-    secret_access_key: SK
-  - name: zhipu
-    provider: zhipu
-    api_key: zhipu-key
-` + configTail
-
-const configTail = `wecom:
-  webhook_url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test
-schedule:
-  timezone: Asia/Shanghai
-  poll_interval: 10m
-  daily_at:
-    - "09:00"
-alert:
-  threshold_percent: 90
-state:
-  file: ./data/state.json
+database:
+  encryption_key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
 `

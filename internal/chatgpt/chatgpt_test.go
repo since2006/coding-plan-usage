@@ -118,7 +118,7 @@ func newTestManager(t *testing.T, fake *fakeOpenAI, path string) (*Manager, *dat
 	t.Cleanup(func() { _ = store.Close() })
 	client := NewClient(nil)
 	client.usageURL, client.tokenURL, client.retryDelay = fake.URL+"/usage", fake.URL+"/token", time.Millisecond
-	return NewManager(client, store, []string{"volc"}, slog.New(slog.NewTextHandler(io.Discard, nil))), store
+	return NewManager(client, store, slog.New(slog.NewTextHandler(io.Discard, nil))), store
 }
 
 func authorize(t *testing.T, manager *Manager, name string) (string, error) {
@@ -207,7 +207,7 @@ func TestAuthorizeRejectsConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"", "main", "volc", "a\nb", strings.Repeat("长", maxNameLength+1)} {
+	for _, name := range []string{"", "main", "a\nb"} {
 		if _, err := manager.Authorize(ctx, name); err == nil {
 			t.Errorf("Authorize(%q) succeeded", name)
 		}
@@ -221,36 +221,6 @@ func TestAuthorizeRejectsConflicts(t *testing.T) {
 	fake.userID = "user-b"
 	if err := reauthorize(t, manager, id); err == nil || !strings.Contains(err.Error(), "不一致") {
 		t.Errorf("different login error = %v", err)
-	}
-}
-
-func TestRename(t *testing.T) {
-	fake := newFakeOpenAI(t)
-	manager, _ := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
-	ctx := context.Background()
-	id, err := authorize(t, manager, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fake.userID = "user-b"
-	if _, err := authorize(t, manager, "other"); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{" ", "other", "volc", "a\nb"} {
-		if err := manager.Rename(ctx, id, name); err == nil {
-			t.Errorf("Rename(%q) succeeded", name)
-		}
-	}
-	if err := manager.Rename(ctx, "missing", "free"); err == nil {
-		t.Error("an unknown account cannot be renamed")
-	}
-	for _, name := range []string{"main", " renamed "} { // 保存原名称不算冲突
-		if err := manager.Rename(ctx, id, name); err != nil {
-			t.Fatalf("Rename(%q) = %v", name, err)
-		}
-	}
-	if account, err := manager.Account(ctx, id); err != nil || account.Name != "renamed" {
-		t.Errorf("account = %+v, %v", account, err)
 	}
 }
 
@@ -311,12 +281,12 @@ func TestRejectedTokenIsRefreshedAndRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account, tokens, err := store.ChatGPTCredentials(ctx, id)
+	account, err := store.Account(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens.AccessToken = jwt(map[string]any{"revoked": true})
-	if err := store.SaveChatGPTTokens(ctx, id, account.Identity, tokens, time.Now()); err != nil {
+	account.ChatGPT.AccessToken = jwt(map[string]any{"revoked": true})
+	if err := store.SaveCredentials(ctx, id, account.Credentials); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.GetCodingPlanUsage(ctx, id); err != nil {
@@ -342,8 +312,8 @@ func TestRefreshSurvivesCancelledRequest(t *testing.T) {
 	if ctx.Err() == nil || fake.refreshes.Load() != 1 {
 		t.Fatal("the request must be cancelled while refreshing")
 	}
-	if _, tokens, err := store.ChatGPTCredentials(context.Background(), id); err != nil || tokens.RefreshToken != "refresh-2" {
-		t.Fatalf("rotated token was lost: %q, %v", tokens.RefreshToken, err)
+	if account, err := store.Account(context.Background(), id); err != nil || account.ChatGPT.RefreshToken != "refresh-2" || account.ChatGPT.Email != "a@example.com" {
+		t.Fatalf("rotated token was lost: %+v, %v", account.ChatGPT, err)
 	}
 	if _, err := manager.GetCodingPlanUsage(context.Background(), id); err != nil {
 		t.Fatal(err)
@@ -373,9 +343,9 @@ func TestRefreshFailures(t *testing.T) {
 
 	// refresh token 已作废：标记后不再请求，重新授权后恢复。
 	fake.refreshFails = 0
-	account, tokens, _ := store.ChatGPTCredentials(ctx, id)
-	tokens.RefreshToken = "refresh-used"
-	if err := store.SaveChatGPTTokens(ctx, id, account.Identity, tokens, time.Now()); err != nil {
+	account, _ := store.Account(ctx, id)
+	account.ChatGPT.RefreshToken = "refresh-used"
+	if err := store.SaveCredentials(ctx, id, account.Credentials); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

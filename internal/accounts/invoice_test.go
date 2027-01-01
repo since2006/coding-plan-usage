@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,28 +23,33 @@ type fakeInvoicer struct {
 	submissions []map[string]model.InvoiceDraft
 	outcome     model.InvoiceOutcome
 	agreedAt    time.Time
+	err         error
+	renamed     string
 }
 
 var testDraft = model.InvoiceDraft{AmountCents: 29980, Title: "示例公司", TaxNo: "91440101000000000X", Email: "fp@example.com", Project: "*服务*技术服务费"}
 
-func (invoicer *fakeInvoicer) PreviewInvoices(context.Context) []model.InvoicePreview {
+func (invoicer *fakeInvoicer) PreviewInvoices(context.Context) ([]model.InvoicePreview, error) {
 	first, second := testDraft, testDraft
 	return []model.InvoicePreview{
-		{Account: "a", Draft: &first},
-		{Account: "b", Draft: &second},
-		{Account: "empty", Blocked: "没有可开票金额"},
-		{Account: "failed", Error: "secret reason"},
-	}
+		{ID: "a", Account: "name-a" + invoicer.renamed, Draft: &first},
+		{ID: "b", Account: "name-b", Draft: &second},
+		{ID: "empty", Account: "name-empty", Blocked: "没有可开票金额"},
+		{ID: "failed", Account: "name-failed", Error: "secret reason"},
+	}, nil
 }
 
-func (invoicer *fakeInvoicer) SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) []model.InvoiceResult {
+func (invoicer *fakeInvoicer) SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) ([]model.InvoiceResult, error) {
+	if invoicer.err != nil {
+		return nil, invoicer.err
+	}
 	invoicer.submissions = append(invoicer.submissions, confirmed)
 	invoicer.agreedAt = agreedAt
 	results := make([]model.InvoiceResult, 0, len(confirmed))
-	for account := range confirmed {
-		results = append(results, model.InvoiceResult{Account: account, Outcome: invoicer.outcome, ApplicationNo: "APP-1"})
+	for id := range confirmed {
+		results = append(results, model.InvoiceResult{ID: id, Account: "name-" + id, Outcome: invoicer.outcome, ApplicationNo: "APP-1"})
 	}
-	return results
+	return results, nil
 }
 
 type invoiceBrowser struct {
@@ -55,8 +61,13 @@ type invoiceBrowser struct {
 func newInvoiceBrowser(t *testing.T, invoicer Invoicer) *invoiceBrowser {
 	t.Helper()
 	browser := &invoiceBrowser{t: t, now: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)}
-	handler, err := NewHandler(func(context.Context) []model.AccountDetail { return nil }, invoicer, time.UTC,
-		slog.New(slog.NewTextHandler(io.Discard, nil)), func() time.Time { return browser.now })
+	handler, err := NewHandler(Options{
+		Query:    func(context.Context) ([]model.AccountDetail, error) { return nil, nil },
+		Invoicer: invoicer,
+		Location: time.UTC,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:      func() time.Time { return browser.now },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,15 +156,30 @@ func TestInvoiceRejectsUnconfirmedForms(t *testing.T) {
 }
 
 func TestInvoiceLocksAccountsWithUnknownOutcome(t *testing.T) {
-	browser := newInvoiceBrowser(t, &fakeInvoicer{outcome: model.InvoiceUnknown})
+	invoicer := &fakeInvoicer{outcome: model.InvoiceUnknown}
+	browser := newInvoiceBrowser(t, invoicer)
 	token, _ := browser.preview()
 	_, body := browser.do(http.MethodPost, url.Values{"token": {token}, "agree": {"1"}, "account": {"a"}})
 	if !strings.Contains(body, "请不要重复提交") {
 		t.Fatalf("result does not warn about the unknown outcome:\n%s", body)
 	}
+	invoicer.renamed = "-renamed" // 改名不能绕过锁定
 	_, body = browser.preview()
-	if strings.Contains(body, `value="a"`) || !strings.Contains(body, `value="b"`) || !strings.Contains(body, "上次提交结果未知") {
+	if !strings.Contains(body, "name-a-renamed") || strings.Contains(body, `value="a"`) || !strings.Contains(body, `value="b"`) || !strings.Contains(body, "上次提交结果未知") {
 		t.Fatalf("uncertain account can be submitted again:\n%s", body)
+	}
+}
+
+func TestInvoiceCanRetryAfterNothingWasSubmitted(t *testing.T) {
+	invoicer := &fakeInvoicer{outcome: model.InvoiceSubmitted, err: errors.New("database is locked")}
+	browser := newInvoiceBrowser(t, invoicer)
+	token, _ := browser.preview()
+	form := url.Values{"token": {token}, "agree": {"1"}, "account": {"a"}}
+	if status, body := browser.do(http.MethodPost, form); status != http.StatusInternalServerError || !strings.Contains(body, "没有提交开票") {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if _, body := browser.preview(); !strings.Contains(body, `value="a"`) {
+		t.Fatalf("the account must stay available:\n%s", body)
 	}
 }
 

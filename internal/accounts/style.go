@@ -68,7 +68,7 @@ const styleTemplate = `{{define "style"}}    :root {
     li { margin: 8px 0; }
     .spaced { margin-top: 20px; }
     .stack { display: grid; gap: 10px; max-width: 640px; justify-items: start; }
-    .stack input[type="text"], .stack textarea {
+    .stack input[type="text"], .stack input[type="password"], .stack textarea {
       width: 100%;
       padding: 9px 12px;
       border: 1px solid var(--border);

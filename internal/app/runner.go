@@ -15,8 +15,10 @@ import (
 )
 
 type Collector interface {
-	Collect(ctx context.Context) []model.AccountUsage
+	Collect(ctx context.Context) ([]model.AccountUsage, error)
 }
+
+var errNoAccounts = errors.New("还没有账号，请先在 /accounts/manage 页面添加")
 
 type Sender interface {
 	Send(ctx context.Context, messages []string) error
@@ -136,7 +138,13 @@ func (runner *Runner) Execute(ctx context.Context, mode ExecuteMode) (Outcome, e
 	defer runner.mutex.Unlock()
 
 	now := runner.now()
-	usages := runner.collector.Collect(ctx)
+	usages, err := runner.collector.Collect(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if len(usages) == 0 {
+		return Outcome{}, errNoAccounts
+	}
 	outcome := Outcome{Usages: usages}
 	for _, usage := range usages {
 		if usage.Error != "" {

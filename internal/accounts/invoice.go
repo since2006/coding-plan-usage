@@ -85,7 +85,7 @@ const invoiceTemplates = `{{define "invoice-head"}}<!doctype html>
         {{- range .Rows}}
           <tr>
             {{- if .Ready}}
-            <td><label class="pick"><input type="checkbox" name="account" value="{{.Account}}" checked> {{.Account}}</label></td>
+            <td><label class="pick"><input type="checkbox" name="account" value="{{.ID}}" checked> {{.Account}}</label></td>
             <td data-label="抬头与税号" class="wrap"><span>{{.Title}}<br><span class="muted">{{.TaxNo}}</span></span></td>
             <td data-label="接收邮箱" class="wrap">{{.Email}}</td>
             <td data-label="开票项目" class="wrap">{{.Project}}</td>
@@ -160,12 +160,13 @@ const invoiceTemplates = `{{define "invoice-head"}}<!doctype html>
 
 // Invoicer previews and submits invoices. SubmitInvoices creates real invoices.
 type Invoicer interface {
-	PreviewInvoices(ctx context.Context) []model.InvoicePreview
-	SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) []model.InvoiceResult
+	PreviewInvoices(ctx context.Context) ([]model.InvoicePreview, error)
+	// SubmitInvoices 的 confirmed 以账号 ID 为键；返回错误时没有提交任何申请。
+	SubmitInvoices(ctx context.Context, confirmed map[string]model.InvoiceDraft, agreedAt time.Time) ([]model.InvoiceResult, error)
 }
 
 // invoicingState keeps the latest preview. Only that preview can be submitted,
-// and only once.
+// and only once. Accounts are identified by ID, because names can change.
 type invoicingState struct {
 	mutex     sync.Mutex
 	token     string
@@ -186,9 +187,9 @@ type invoicePreviewPage struct {
 }
 
 type invoicePreviewRow struct {
-	Account, Title, TaxNo, Email, Project, Amount string
-	Reason                                        string
-	Ready, Failed                                 bool
+	ID, Account, Title, TaxNo, Email, Project, Amount string
+	Reason                                            string
+	Ready, Failed                                     bool
 }
 
 type invoiceResultPage struct {
@@ -226,7 +227,12 @@ func (handler *Handler) previewInvoices(writer http.ResponseWriter, request *htt
 
 	ctx, cancel := context.WithTimeout(request.Context(), queryTimeout)
 	defer cancel()
-	previews := handler.invoicer.PreviewInvoices(ctx)
+	previews, err := handler.invoicer.PreviewInvoices(ctx)
+	if err != nil {
+		handler.logger.Error("开票预览失败", "error", err)
+		handler.render(writer, http.StatusInternalServerError, "invoice-error", err.Error())
+		return
+	}
 
 	state.mutex.Lock()
 	defer state.mutex.Unlock()
@@ -234,8 +240,8 @@ func (handler *Handler) previewInvoices(writer http.ResponseWriter, request *htt
 	drafts := make(map[string]model.InvoiceDraft)
 	var totalCents int64
 	for _, preview := range previews {
-		row := invoicePreviewRow{Account: preview.Account, Reason: preview.Blocked}
-		_, uncertain := state.uncertain[preview.Account]
+		row := invoicePreviewRow{ID: preview.ID, Account: preview.Account, Reason: preview.Blocked}
+		_, uncertain := state.uncertain[preview.ID]
 		switch {
 		case uncertain:
 			row.Reason, row.Failed = "上次提交结果未知，请先到控制台核对开票记录", true
@@ -247,7 +253,7 @@ func (handler *Handler) previewInvoices(writer http.ResponseWriter, request *htt
 			row.Ready = true
 			row.Title, row.TaxNo, row.Email, row.Project = draft.Title, draft.TaxNo, draft.Email, draft.Project
 			row.Amount = formatYuan(draft.AmountCents)
-			drafts[preview.Account] = draft
+			drafts[preview.ID] = draft
 			totalCents += draft.AmountCents
 		}
 		result.Rows = append(result.Rows, row)
@@ -282,7 +288,7 @@ func (handler *Handler) submitInvoices(writer http.ResponseWriter, request *http
 	// 浏览器断开后仍要完成提交并记录结果，因此不随请求取消。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), submitTimeout)
 	defer cancel()
-	results := handler.invoicer.SubmitInvoices(ctx, confirmed, handler.now())
+	results, err := handler.invoicer.SubmitInvoices(ctx, confirmed, handler.now())
 
 	state := &handler.invoicing
 	state.mutex.Lock()
@@ -292,14 +298,19 @@ func (handler *Handler) submitInvoices(writer http.ResponseWriter, request *http
 			if state.uncertain == nil {
 				state.uncertain = make(map[string]struct{})
 			}
-			state.uncertain[result.Account] = struct{}{}
+			state.uncertain[result.ID] = struct{}{}
 		}
 	}
 	state.mutex.Unlock()
+	if err != nil {
+		handler.logger.Error("开票提交失败", "error", err)
+		handler.render(writer, http.StatusInternalServerError, "invoice-error", err.Error())
+		return
+	}
 
 	page := invoiceResultPage{VolcConsoleURL: volcConsoleURL, ZhipuConsoleURL: zhipuConsoleURL}
 	for _, result := range results {
-		amount := formatYuan(confirmed[result.Account].AmountCents)
+		amount := formatYuan(confirmed[result.ID].AmountCents)
 		row := invoiceResultRow{Account: result.Account, Amount: amount, Message: result.Message}
 		attributes := []any{"account", result.Account, "amount", amount, "outcome", result.Outcome, "application_no", result.ApplicationNo, "error", result.Message}
 		switch result.Outcome {
@@ -338,12 +349,12 @@ func (handler *Handler) claimPreview(request *http.Request) (map[string]model.In
 		return nil, http.StatusBadRequest, "需要先确认开票信息并同意申请书。"
 	}
 	confirmed := make(map[string]model.InvoiceDraft)
-	for _, account := range request.PostForm["account"] {
-		draft, exists := state.drafts[account]
+	for _, id := range request.PostForm["account"] {
+		draft, exists := state.drafts[id]
 		if !exists {
 			return nil, http.StatusBadRequest, "所选账号不在预览中，请重新预览。"
 		}
-		confirmed[account] = draft
+		confirmed[id] = draft
 	}
 	if len(confirmed) == 0 {
 		return nil, http.StatusBadRequest, "没有选择任何账号。"

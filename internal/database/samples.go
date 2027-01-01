@@ -14,7 +14,7 @@ import (
 func (database *DB) RecordUsage(ctx context.Context, sampledAt time.Time, usages []model.AccountUsage) error {
 	return database.transact(ctx, func(transaction *sql.Tx) error {
 		statement, err := transaction.PrepareContext(ctx, `INSERT INTO usage_samples
-			(sampled_at, provider, account, level, percent, reset_at) VALUES (?, ?, ?, ?, ?, ?)
+			(sampled_at, account_id, level, percent, reset_at) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT DO NOTHING`)
 		if err != nil {
 			return fmt.Errorf("准备写入用量记录: %w", err)
@@ -29,7 +29,7 @@ func (database *DB) RecordUsage(ctx context.Context, sampledAt time.Time, usages
 				if period.ResetAt != nil {
 					resetAt = sql.NullInt64{Int64: period.ResetAt.Unix(), Valid: true}
 				}
-				if _, err := statement.ExecContext(ctx, sampledAt.Unix(), usage.Provider, usage.Key(), period.Level, period.Percent, resetAt); err != nil {
+				if _, err := statement.ExecContext(ctx, sampledAt.Unix(), usage.ID, period.Level, period.Percent, resetAt); err != nil {
 					return fmt.Errorf("写入用量记录: %w", err)
 				}
 			}

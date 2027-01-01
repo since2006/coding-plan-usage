@@ -1,4 +1,4 @@
-// Package database keeps usage history and ChatGPT logins in SQLite.
+// Package database keeps the accounts and their usage history in SQLite.
 package database
 
 import (
@@ -18,53 +18,43 @@ import (
 // migrations run in order; PRAGMA user_version counts the applied ones. Only
 // append to this list: released entries must never change.
 var migrations = []string{
-	`CREATE TABLE usage_samples (
+	`CREATE TABLE accounts (
+		id                  TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(8)))),
+		provider            TEXT NOT NULL,    -- volcengine / zhipu / chatgpt
+		name                TEXT NOT NULL UNIQUE,
+		credentials         BLOB NOT NULL,    -- AES-256-GCM 加密的 JSON
+		reauth_reason       TEXT NOT NULL DEFAULT '',        -- 只用于 ChatGPT
+		refresh_lease_until INTEGER NOT NULL DEFAULT 0,      -- 只用于 ChatGPT
+		created_at          INTEGER NOT NULL DEFAULT (unixepoch())
+	) STRICT;
+
+	CREATE TABLE usage_samples (
 		sampled_at INTEGER NOT NULL, -- Unix 秒
-		provider   TEXT NOT NULL,
-		account    TEXT NOT NULL,    -- ChatGPT 账号的 id，或配置文件里的账号名称
+		account_id TEXT NOT NULL,
 		level      TEXT NOT NULL,    -- session / weekly / monthly
 		percent    REAL NOT NULL,
 		reset_at   INTEGER,          -- Unix 秒
-		PRIMARY KEY (provider, account, level, sampled_at)
-	) STRICT, WITHOUT ROWID;
-
-	CREATE TABLE chatgpt_accounts (
-		id                  TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(8)))),
-		name                TEXT NOT NULL UNIQUE,
-		account_id          TEXT NOT NULL,
-		user_id             TEXT NOT NULL,
-		email               TEXT NOT NULL,
-		plan_type           TEXT NOT NULL,
-		access_token        BLOB NOT NULL, -- AES-256-GCM
-		refresh_token       BLOB NOT NULL, -- AES-256-GCM
-		expires_at          INTEGER NOT NULL,
-		reauth_reason       TEXT NOT NULL DEFAULT '',
-		refresh_lease_until INTEGER NOT NULL DEFAULT 0,
-		created_at          INTEGER NOT NULL,
-		updated_at          INTEGER NOT NULL,
-		UNIQUE (account_id, user_id)
-	) STRICT;`,
+		PRIMARY KEY (account_id, level, sampled_at)
+	) STRICT, WITHOUT ROWID;`,
 }
 
 type DB struct {
-	sql *sql.DB
-	// aead 为空时不能读写 ChatGPT 凭证，其余功能不受影响。
+	sql  *sql.DB
 	aead cipher.AEAD
 }
 
-// Open creates or upgrades the database. encryptionKey protects the ChatGPT
-// tokens and may be empty when ChatGPT is not configured.
+// Open creates or upgrades the database. encryptionKey protects the account
+// credentials and must be 32 bytes long.
 func Open(ctx context.Context, path string, encryptionKey []byte) (*DB, error) {
-	database := &DB{}
-	if len(encryptionKey) > 0 {
-		block, err := aes.NewCipher(encryptionKey)
-		if err != nil {
-			return nil, fmt.Errorf("初始化凭证加密: %w", err)
-		}
-		if database.aead, err = cipher.NewGCM(block); err != nil {
-			return nil, fmt.Errorf("初始化凭证加密: %w", err)
-		}
+	block, err := aes.NewCipher(encryptionKey)
+	if err != nil {
+		return nil, fmt.Errorf("初始化凭证加密: %w", err)
 	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("初始化凭证加密: %w", err)
+	}
+	database := &DB{aead: aead}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据库目录: %w", err)

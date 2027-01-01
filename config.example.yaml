@@ -1,18 +1,12 @@
 version: 1
 
-accounts:
-  - name: volc-account
-    provider: volcengine
-    access_key_id: AK_REPLACE_ME
-    secret_access_key: SK_REPLACE_ME
-  - name: zhipu-account
-    provider: zhipu
-    api_key: ZHIPU_CODING_PLAN_API_KEY_REPLACE_ME
+# 账号不写在这里，启动后在 /accounts/manage 页面添加。
 
 # 不需要企业微信通知时，删除整个 wecom 配置块。
 wecom:
   webhook_url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=REPLACE_ME
-  # 可选：企业微信智能机器人使用 URL 回调接入。三个字段必须同时配置。
+  # 企业微信智能机器人的 URL 回调，三个字段必须同时配置。网页也由它监听的端口提供，
+  # 不配置就无法在网页上管理账号。
   # bot:
   #   listen_address: :8080
   #   token: REPLACE_ME
@@ -37,13 +31,13 @@ alert:
 state:
   file: ./data/state.json
 
-# 可选：历史用量和 ChatGPT 凭证的 SQLite 数据库，省略时使用 state.file 同目录下的 usage.db。
-# database:
-#   file: ./data/usage.db
+# 账号和历史用量保存在 SQLite 数据库里。
+database:
+  # 用来加密账号凭证，用 openssl rand -base64 32 生成。更换或丢失后需要重新添加所有账号。
+  encryption_key: REPLACE_WITH_BASE64_OF_32_RANDOM_BYTES
+  # 可选，省略时使用 state.file 同目录下的 usage.db。
+  # file: ./data/usage.db
 
-# 可选：监控 ChatGPT（Codex）额度。账号在 /accounts/chatgpt 页面授权添加，需要同时启用 wecom.bot。
+# 可选：只用于 ChatGPT 请求的代理，支持 http、https、socks5、socks5h。
 # chatgpt:
-#   # 用 openssl rand -base64 32 生成；更换后需要重新授权所有 ChatGPT 账号。
-#   encryption_key: REPLACE_WITH_BASE64_OF_32_RANDOM_BYTES
-#   # 可选：只用于 ChatGPT 请求，支持 http、https、socks5、socks5h。
 #   proxy_url: socks5h://127.0.0.1:1080

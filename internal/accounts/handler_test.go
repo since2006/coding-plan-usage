@@ -18,13 +18,12 @@ const testPasswordHash = "c638833f69bbfb3c267afa0a74434812436b8f08a81fd263c6be68
 
 func serve(t *testing.T, method string, now time.Time, details []model.AccountDetail) *httptest.ResponseRecorder {
 	t.Helper()
-	handler, err := NewHandler(
-		func(context.Context) []model.AccountDetail { return details },
-		nil,
-		time.FixedZone("CST", 8*60*60),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		func() time.Time { return now },
-	)
+	handler, err := NewHandler(Options{
+		Query:    func(context.Context) ([]model.AccountDetail, error) { return details, nil },
+		Location: time.FixedZone("CST", 8*60*60),
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:      func() time.Time { return now },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +80,10 @@ func TestHandlerRejectsOtherMethods(t *testing.T) {
 }
 
 func TestHandlerRequiresBasicAuthBeforeQuerying(t *testing.T) {
-	handler, err := NewHandler(func(context.Context) []model.AccountDetail {
+	handler, err := NewHandler(Options{Query: func(context.Context) ([]model.AccountDetail, error) {
 		t.Error("unauthorized request must not query accounts")
-		return nil
-	}, nil, nil, nil, nil)
+		return nil, nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,16 +125,16 @@ func TestRemainingDaysCountsCalendarDays(t *testing.T) {
 }
 
 func TestNewHandlerRejectsNilQuery(t *testing.T) {
-	if _, err := NewHandler(nil, nil, nil, nil, nil); err == nil {
+	if _, err := NewHandler(Options{}); err == nil {
 		t.Fatal("expected nil query error")
 	}
 }
 
 func TestHandlerRejectsLoginsWithoutConfiguredPassword(t *testing.T) {
-	handler, err := NewHandler(func(context.Context) []model.AccountDetail {
+	handler, err := NewHandler(Options{Query: func(context.Context) ([]model.AccountDetail, error) {
 		t.Error("query ran without authentication")
-		return nil
-	}, nil, nil, nil, nil)
+		return nil, nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
