@@ -37,3 +37,39 @@ func (database *DB) RecordUsage(ctx context.Context, sampledAt time.Time, usages
 		return nil
 	})
 }
+
+// UsageHistory returns the samples of one quota window since a point in time.
+// Accounts without samples are left out.
+func (database *DB) UsageHistory(ctx context.Context, level string, since time.Time) ([]model.UsageSeries, error) {
+	rows, err := database.sql.QueryContext(ctx, `SELECT id, name, provider, sampled_at, percent, ifnull(reset_at, 0)
+		FROM accounts CROSS JOIN usage_samples ON account_id = id AND level = ? AND sampled_at >= ?
+		ORDER BY accounts.rowid, sampled_at`, level, since.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("读取历史用量: %w", err)
+	}
+	defer rows.Close()
+	var history []model.UsageSeries
+	current := ""
+	for rows.Next() {
+		var id, name, provider string
+		var sampledAt, resetAt int64
+		var sample model.UsageSample
+		if err := rows.Scan(&id, &name, &provider, &sampledAt, &sample.Percent, &resetAt); err != nil {
+			return nil, fmt.Errorf("读取历史用量: %w", err)
+		}
+		sample.At = time.Unix(sampledAt, 0)
+		if resetAt > 0 {
+			sample.ResetAt = time.Unix(resetAt, 0)
+		}
+		if id != current {
+			current = id
+			history = append(history, model.UsageSeries{Account: name, Provider: provider})
+		}
+		series := &history[len(history)-1]
+		series.Samples = append(series.Samples, sample)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取历史用量: %w", err)
+	}
+	return history, nil
+}

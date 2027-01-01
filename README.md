@@ -9,6 +9,7 @@
 - 智谱 Coding Plan API Key 查询 5 小时和每周额度，兼容 `TOKENS_LIMIT` 与积分制 `CREDIT_LIMIT`
 - 授权 ChatGPT 账号后查询 Codex 的 5 小时和每周额度；凭证自动刷新，支持 HTTP 和 SOCKS5 代理
 - 在网页上添加、修改和删除三个平台的账号，凭证加密保存，修改后立即生效
+- 用 `/usage/trends` 页面查看各账号的历史走势和日均消耗，并估算额度会不会在重置前用完
 - 每次定时轮询的用量写入 SQLite，供以后做趋势分析
 - 最多 5 个账号并发查询，单账号失败不影响整体汇总
 - 默认每 10 分钟检查，可配置每天多个固定日报时刻
@@ -78,6 +79,7 @@ chatgpt:
 GET/POST /api/v1/vendor/wecom/bot/callback
 GET /status
 GET /usage
+GET /usage/trends
 GET /accounts
 GET/POST /accounts/invoice
 GET/POST /accounts/manage
@@ -87,7 +89,7 @@ GET/POST /accounts/manage
 
 状态页复用 `wecom.bot.listen_address`，返回便于查看和采集的纯文本：`alerts_today` 是当天成功发出的阈值预警批次数，`active_queries_today` 是去重后实际启动的主动查询次数。“当天”按 `schedule.timezone` 计算并在跨日后自动归零。统计只保存在进程内存中，因此服务重启后会从 0 开始；它适合运行状态观测，不作为审计数据。
 
-`GET /usage` 会实时查询各账号并返回适配桌面端、移动端和系统深浅色模式的 HTML 用量汇总；`GET /usage?format=markdown` 可获取原始 Markdown。追加 `verbose=1`（也接受 `true`，或只写 `?verbose`）会切换为详情视图：每个窗口的用量后都附上距下次重置的剩余时长（不再只限于超过预警阈值的窗口），如 `5 小时 1.9% (3h 15m)，周 49.1% (13h 20m)，月 49.0% (1d 13h 20m)`，HTML 页面中剩余时长以较小的浅色字体显示，例如 `GET /usage?verbose=1` 或 `GET /usage?format=markdown&verbose=1`。查询不发送群通知，也不修改预警去重状态；每次有效调用会计入 `active_queries_today`。生产环境建议只允许内网或受信任且具有访问控制的反向代理访问 `/status`、`/usage` 和 `/accounts`，尤其不要将包含账号名称与用量的 `/usage` 直接暴露到公网。
+`GET /usage` 会实时查询各账号并返回适配桌面端、移动端和系统深浅色模式的 HTML 用量汇总；`GET /usage?format=markdown` 可获取原始 Markdown。追加 `verbose=1`（也接受 `true`，或只写 `?verbose`）会切换为详情视图：每个窗口的用量后都附上距下次重置的剩余时长（不再只限于超过预警阈值的窗口），如 `5 小时 1.9% (3h 15m)，周 49.1% (13h 20m)，月 49.0% (1d 13h 20m)`，HTML 页面中剩余时长以较小的浅色字体显示，例如 `GET /usage?verbose=1` 或 `GET /usage?format=markdown&verbose=1`。查询不发送群通知，也不修改预警去重状态；每次有效调用会计入 `active_queries_today`。生产环境建议只允许内网或受信任且具有访问控制的反向代理访问 `/status`、`/usage`（包括 `/usage/trends`）和 `/accounts`，尤其不要将包含账号名称与用量的 `/usage` 直接暴露到公网。
 
 `schedule.daily_at` 必须是 `"HH:MM"` 时刻列表，使用 24 小时制；列表不能为空，时刻不能重复。
 
@@ -124,7 +126,15 @@ OpenAI 没有公开的订阅用量接口，这里使用开源 Codex CLI 的登�
 
 ### 历史用量
 
-每次定时轮询会把各账号、各周期的已用百分比写入 `usage_samples` 表，查询失败的账号不写入；手动查询和 `once` 不写入，以保证采样间隔均匀。5 个账号每 10 分钟采样一次，一年最多约 79 万行，目前不自动清理。服务运行时也可以直接查询，例如：
+每次定时轮询会把各账号、各周期的已用百分比写入 `usage_samples` 表，查询失败的账号不写入；手动查询和 `once` 不写入，以保证采样间隔均匀。5 个账号每 10 分钟采样一次，一年最多约 79 万行，目前不自动清理。
+
+`GET /usage/trends` 用这些记录画出每个账号的走势，可以选最近 24 小时、7 天、30 天或 90 天，以及 5 小时、周或月额度，例如 `/usage/trends?range=30d&level=weekly`。页面只读数据库，不查询平台，也不计入 `active_queries_today`；与 `/usage` 一样没有登录保护，不要直接暴露到公网。
+
+- 采样点较多时，每一段取最高值，短暂的峰值不会丢；缺少几次以上的采样时折线会断开。
+- 日均消耗是所选时间内平均每天用掉一个周期总额度的百分之几，跨重置累计，所以 5 小时额度可能超过 100%。记录不足一天时不推算。
+- 周额度和月额度按日均消耗推算：重置前会用完的账号排在最前并给出大致时间，否则显示重置时大约用到多少。
+
+服务运行时也可以直接查询数据库，例如：
 
 ```bash
 sqlite3 data/usage.db "SELECT datetime(sampled_at, 'unixepoch', 'localtime'), provider, name, level, percent FROM usage_samples JOIN accounts ON id = account_id ORDER BY sampled_at DESC LIMIT 20"

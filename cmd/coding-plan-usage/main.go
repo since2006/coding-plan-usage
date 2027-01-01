@@ -358,6 +358,16 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	if err != nil {
 		return nil, nil, err
 	}
+	trendsHandler, err := usagepage.NewTrendsHandler(usagepage.TrendsOptions{
+		History:      runtime.database.UsageHistory,
+		PollInterval: runtime.config.PollInterval,
+		Threshold:    runtime.config.Alert.ThresholdPercent,
+		Location:     runtime.config.Location,
+		Logger:       runtime.logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
 	accountsHandler, err := accountspage.NewHandler(accountspage.Options{
 		Query:      runtime.collector.CollectDetails,
 		Invoicer:   runtime.collector,
@@ -381,6 +391,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 	mux.Handle(wecom.BotCallbackPath, handler)
 	mux.Handle(statuspage.Path, runtime.status)
 	mux.Handle(usagepage.Path, usageHandler)
+	mux.Handle(usagepage.TrendsPath, trendsHandler)
 	mux.Handle(accountspage.Path, accountsHandler)
 	mux.Handle(accountspage.InvoicePath, accountsHandler)
 	mux.Handle(accountspage.ManagePath, accountsHandler)

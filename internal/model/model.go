@@ -95,6 +95,21 @@ type AccountUsage struct {
 	PlanError string
 }
 
+// UsageSample is one recorded reading of a quota window. ResetAt is zero when
+// the provider reported no reset time.
+type UsageSample struct {
+	At      time.Time
+	Percent float64
+	ResetAt time.Time
+}
+
+// UsageSeries holds the samples of one account in time order. It is never empty.
+type UsageSeries struct {
+	Account  string
+	Provider string
+	Samples  []UsageSample
+}
+
 func (u AccountUsage) Period(level string) (Period, bool) {
 	for _, period := range u.Periods {
 		if period.Level == level {

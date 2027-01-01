@@ -19,14 +19,10 @@ const Path = "/usage"
 
 const queryTimeout = 30 * time.Second
 
-const pageTemplate = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Coding Plan 用量汇总</title>
-  <style>
-    :root {
+const contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// baseStyle is shared by the pages of this package.
+const baseStyle = `    :root {
       color-scheme: light dark;
       --background: #f5f7fb;
       --surface: #ffffff;
@@ -34,6 +30,8 @@ const pageTemplate = `<!doctype html>
       --muted: #667085;
       --border: #e3e8f0;
       --accent: #2563eb;
+      --warn: #b45309;
+      --series: #257de0;
       --quote: #eff6ff;
       --shadow: 0 12px 32px rgba(15, 23, 42, .08);
     }
@@ -45,6 +43,8 @@ const pageTemplate = `<!doctype html>
         --muted: #9da7b3;
         --border: #30363d;
         --accent: #79c0ff;
+        --warn: #f0b429;
+        --series: #338ced;
         --quote: #111d2e;
         --shadow: none;
       }
@@ -82,7 +82,16 @@ const pageTemplate = `<!doctype html>
     }
     nav a:hover { background: var(--quote); }
     h1 { margin: 0 0 6px; font-size: clamp(26px, 5vw, 36px); line-height: 1.25; }
-    h2 { margin: 28px 0 10px; font-size: 20px; }
+`
+
+const pageTemplate = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coding Plan 用量汇总</title>
+  <style>
+` + baseStyle + `    h2 { margin: 28px 0 10px; font-size: 20px; }
     blockquote {
       margin: 8px 0 22px;
       padding: 9px 14px;
@@ -114,11 +123,13 @@ const pageTemplate = `<!doctype html>
       <a href="/usage?verbose=1">刷新</a>
       <a href="/usage">简洁视图</a>
       <a href="/usage?format=markdown&amp;verbose=1">查看 Markdown</a>
+      <a href="/usage/trends">用量趋势</a>
       <a href="/accounts">到期与开票</a>
       {{- else}}
       <a href="/usage">刷新</a>
       <a href="/usage?verbose=1">查看详情</a>
       <a href="/usage?format=markdown">查看 Markdown</a>
+      <a href="/usage/trends">用量趋势</a>
       <a href="/accounts">到期与开票</a>
       {{- end}}
     </nav>
@@ -232,7 +243,7 @@ func renderHTML(markdown string, verbose bool) ([]byte, error) {
 
 func setSecurityHeaders(header http.Header) {
 	header.Set("Cache-Control", "no-store")
-	header.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	header.Set("Content-Security-Policy", contentSecurityPolicy)
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("X-Frame-Options", "DENY")

@@ -83,6 +83,43 @@ func TestRecordUsageSkipsFailedAccounts(t *testing.T) {
 	}
 }
 
+func TestUsageHistoryGroupsSamplesByAccount(t *testing.T) {
+	ctx := context.Background()
+	database := open(t, filepath.Join(t.TempDir(), "usage.db"), testKey)
+	first := add(t, database, volcAccount)
+	second := add(t, database, model.Account{Provider: model.ProviderZhipu, Name: "zhipu", Credentials: model.Credentials{APIKey: "key"}})
+	deleted := add(t, database, model.Account{Provider: model.ProviderZhipu, Name: "deleted", Credentials: model.Credentials{APIKey: "key"}})
+	start := time.Unix(1_800_000_000, 0)
+	reset := start.Add(time.Hour)
+	for index := range 3 {
+		period := func(level string, percent float64) []model.Period {
+			return []model.Period{{Level: level, Percent: percent, ResetAt: &reset}}
+		}
+		err := database.RecordUsage(ctx, start.Add(time.Duration(index)*time.Minute), []model.AccountUsage{
+			{ID: deleted.ID, Periods: period(model.LevelWeekly, 1)},
+			{ID: second.ID, Periods: []model.Period{{Level: model.LevelWeekly, Percent: 7}}},
+			{ID: first.ID, Periods: append(period(model.LevelWeekly, float64(index)), period(model.LevelSession, 99)...)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.DeleteAccount(ctx, deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RenameAccount(ctx, second.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := database.UsageHistory(ctx, model.LevelWeekly, start.Add(time.Minute))
+	want := []model.UsageSeries{
+		{Account: "volc", Provider: model.ProviderVolcengine, Samples: []model.UsageSample{{At: start.Add(time.Minute), Percent: 1, ResetAt: reset}, {At: start.Add(2 * time.Minute), Percent: 2, ResetAt: reset}}},
+		{Account: "renamed", Provider: model.ProviderZhipu, Samples: []model.UsageSample{{At: start.Add(time.Minute), Percent: 7}, {At: start.Add(2 * time.Minute), Percent: 7}}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("history = %+v, %v, want %+v", got, err, want)
+	}
+}
+
 var volcAccount = model.Account{Provider: model.ProviderVolcengine, Name: "volc", Credentials: model.Credentials{AccessKeyID: "plain-ak", SecretAccessKey: "plain-sk"}}
 
 func add(t *testing.T, database *DB, account model.Account) model.Account {
