@@ -23,31 +23,44 @@ type fakeChatGPT struct {
 
 func (fake *fakeChatGPT) Accounts(context.Context) ([]model.ChatGPTAccount, error) {
 	return []model.ChatGPTAccount{
-		{Name: "<main>", Identity: model.ChatGPTIdentity{Email: "a@example.com", PlanType: "plus"}},
-		{Name: "old", ReauthReason: "refresh_token_expired"},
+		{ID: "id-1", Name: "<main>", Identity: model.ChatGPTIdentity{Email: "a@example.com", PlanType: "plus"}},
+		{ID: "id-2", Name: "old", ReauthReason: "refresh_token_expired"},
 	}, fake.problem
 }
 
-func (fake *fakeChatGPT) Authorize(_ context.Context, name string, reauthorize bool) (string, error) {
-	call := "authorize " + name
-	if reauthorize {
-		call = "re" + call
+func (fake *fakeChatGPT) Account(_ context.Context, id string) (model.ChatGPTAccount, error) {
+	if id != "id-1" {
+		return model.ChatGPTAccount{}, errors.New("账号不存在")
 	}
-	fake.calls = append(fake.calls, call)
+	return model.ChatGPTAccount{ID: id, Name: "<main>"}, nil
+}
+
+func (fake *fakeChatGPT) Authorize(_ context.Context, name string) (string, error) {
+	fake.calls = append(fake.calls, "authorize "+name)
 	return "state&1", fake.problem
+}
+
+func (fake *fakeChatGPT) Reauthorize(_ context.Context, id string) (string, error) {
+	fake.calls = append(fake.calls, "reauthorize "+id)
+	return "state&1", fake.problem
+}
+
+func (fake *fakeChatGPT) Rename(_ context.Context, id, name string) error {
+	fake.calls = append(fake.calls, "rename "+id+" "+name)
+	return fake.problem
 }
 
 func (fake *fakeChatGPT) Pending(state string) (model.ChatGPTAuthorization, bool) {
 	return model.ChatGPTAuthorization{State: state, Name: "main", URL: "https://auth.openai.com/oauth/authorize?a=1&b=2"}, fake.pending
 }
 
-func (fake *fakeChatGPT) Complete(_ context.Context, state, callback string) (string, error) {
+func (fake *fakeChatGPT) Complete(_ context.Context, state, callback string) (model.ChatGPTAccount, error) {
 	fake.calls = append(fake.calls, "complete "+state+" "+callback)
-	return "main", fake.problem
+	return model.ChatGPTAccount{ID: "id-1", Name: "main"}, fake.problem
 }
 
-func (fake *fakeChatGPT) Delete(_ context.Context, name string) error {
-	fake.calls = append(fake.calls, "delete "+name)
+func (fake *fakeChatGPT) Delete(_ context.Context, id string) error {
+	fake.calls = append(fake.calls, "delete "+id)
 	return fake.problem
 }
 
@@ -88,7 +101,7 @@ func requestChatGPT(t *testing.T, fake ChatGPTManager, target string, form url.V
 func TestChatGPTPageListsAccounts(t *testing.T) {
 	response := requestChatGPT(t, &fakeChatGPT{}, ChatGPTPath, nil)
 	body := response.Body.String()
-	for _, want := range []string{"&lt;main&gt;", "a@example.com", "plus", "正常", "需要重新授权", "refresh_token_expired", "/accounts/chatgpt?delete=%3cmain%3e"} {
+	for _, want := range []string{"&lt;main&gt;", "a@example.com", "plus", "正常", "需要重新授权", "refresh_token_expired", "/accounts/chatgpt?rename=id-1", "/accounts/chatgpt?delete=id-1", `name="id" value="id-1"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body does not contain %q", want)
 		}
@@ -113,7 +126,7 @@ func TestChatGPTPageIsOptional(t *testing.T) {
 func TestChatGPTPageRejectsForgedForms(t *testing.T) {
 	for _, token := range []string{"", "forged"} {
 		fake := &fakeChatGPT{}
-		response := requestChatGPT(t, fake, ChatGPTPath, url.Values{"action": {"delete"}, "name": {"main"}, "token": {token}})
+		response := requestChatGPT(t, fake, ChatGPTPath, url.Values{"action": {"delete"}, "id": {"id-1"}, "token": {token}})
 		if response.Code != http.StatusForbidden || len(fake.calls) != 0 {
 			t.Errorf("token %q: status = %d, calls = %v", token, response.Code, fake.calls)
 		}
@@ -123,21 +136,33 @@ func TestChatGPTPageRejectsForgedForms(t *testing.T) {
 func TestChatGPTPageActions(t *testing.T) {
 	for _, test := range []struct{ action, call, location string }{
 		{"authorize", "authorize main", ChatGPTPath + "?state=state%261"},
-		{"reauthorize", "reauthorize main", ChatGPTPath + "?state=state%261"},
-		{"delete", "delete main", ChatGPTPath},
+		{"reauthorize", "reauthorize id-1", ChatGPTPath + "?state=state%261"},
+		{"rename", "rename id-1 main", ChatGPTPath},
+		{"delete", "delete id-1", ChatGPTPath},
 	} {
 		fake := &fakeChatGPT{}
-		response := requestChatGPT(t, fake, ChatGPTPath, url.Values{"action": {test.action}, "name": {"main"}})
+		response := requestChatGPT(t, fake, ChatGPTPath, url.Values{"action": {test.action}, "id": {"id-1"}, "name": {"main"}})
 		if response.Code != http.StatusSeeOther || response.Header().Get("Location") != test.location || len(fake.calls) != 1 || fake.calls[0] != test.call {
 			t.Errorf("%s: status = %d, location = %q, calls = %v", test.action, response.Code, response.Header().Get("Location"), fake.calls)
 		}
-		response = requestChatGPT(t, &fakeChatGPT{problem: errors.New("名称冲突")}, ChatGPTPath, url.Values{"action": {test.action}, "name": {"main"}})
+		response = requestChatGPT(t, &fakeChatGPT{problem: errors.New("名称冲突")}, ChatGPTPath, url.Values{"action": {test.action}, "id": {"id-1"}, "name": {"main"}})
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "名称冲突") {
 			t.Errorf("%s failure: status = %d", test.action, response.Code)
 		}
 	}
-	if response := requestChatGPT(t, &fakeChatGPT{}, ChatGPTPath+"?delete=main", nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "确认删除") {
-		t.Errorf("confirmation status = %d", response.Code)
+	for query, want := range map[string]string{"?delete=id-1": "确认删除", "?rename=id-1": `name="name" value="&lt;main&gt;"`} {
+		if response := requestChatGPT(t, &fakeChatGPT{}, ChatGPTPath+query, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+			t.Errorf("%s: status = %d, body = %s", query, response.Code, response.Body)
+		}
+	}
+}
+
+func TestChatGPTPageKeepsRejectedName(t *testing.T) {
+	response := requestChatGPT(t, &fakeChatGPT{problem: errors.New("已被使用")}, ChatGPTPath, url.Values{"action": {"rename"}, "id": {"id-1"}, "name": {"taken"}})
+	for _, want := range []string{"已被使用", `value="id-1"`, `value="taken"`} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("body does not contain %q", want)
+		}
 	}
 }
 

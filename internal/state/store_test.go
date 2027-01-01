@@ -90,3 +90,20 @@ func TestAlertDedupToleratesResetDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertDedupFollowsRenamedAccounts(t *testing.T) {
+	now := time.Date(2026, 8, 24, 9, 0, 0, 0, time.UTC)
+	value := New()
+	usageOf := func(id, name string, resetAt time.Time) []model.AccountUsage {
+		return []model.AccountUsage{{ID: id, Account: name, Periods: []model.Period{{Level: model.LevelWeekly, Percent: 95, ResetTimestamp: resetAt.Unix()}}}}
+	}
+	MarkHighPeriods(&value, usageOf("id-1", "old", now), 90, now)
+	for _, resetAt := range []time.Time{now, now.Add(time.Second)} {
+		if got := NewHighPeriods(value, usageOf("id-1", "new", resetAt), 90); len(got) != 0 {
+			t.Errorf("the renamed account is alerted again: %+v", got)
+		}
+		if got := NewHighPeriods(value, usageOf("id-2", "old", resetAt), 90); len(got) != 1 {
+			t.Errorf("alerts of another account = %+v", got)
+		}
+	}
+}

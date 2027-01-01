@@ -254,16 +254,16 @@ func TestInvoicingCoversOnlySelectedAccounts(t *testing.T) {
 }
 
 type fakeChatGPTClient struct {
-	names   []string
-	listErr error
+	accounts []model.ChatGPTAccount
+	listErr  error
 }
 
-func (client fakeChatGPTClient) AccountNames(context.Context) ([]string, error) {
-	return client.names, client.listErr
+func (client fakeChatGPTClient) Accounts(context.Context) ([]model.ChatGPTAccount, error) {
+	return client.accounts, client.listErr
 }
 
-func (client fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, name string) (model.Usage, error) {
-	if name == "expired" {
+func (client fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, id string) (model.Usage, error) {
+	if id == "id-2" {
 		return model.Usage{}, errors.New("需要重新授权")
 	}
 	return model.Usage{Status: "plus"}, nil
@@ -271,27 +271,27 @@ func (client fakeChatGPTClient) GetCodingPlanUsage(_ context.Context, name strin
 
 func TestCollectorAppendsAuthorizedChatGPTAccounts(t *testing.T) {
 	accounts := []config.Account{{Name: "volc", AccessKeyID: "ak", SecretAccessKey: "sk"}}
-	client := &fakeChatGPTClient{names: []string{"gpt", "expired"}}
+	client := &fakeChatGPTClient{accounts: []model.ChatGPTAccount{{ID: "id-1", Name: "gpt"}, {ID: "id-2", Name: "expired"}}}
 	volcClient := &fakeUsageClient{}
 	collector := New(accounts, volcClient, WithChatGPTClient(client))
 	summary := func() []string {
 		var lines []string
 		for _, usage := range collector.Collect(context.Background()) {
-			lines = append(lines, usage.Provider+"|"+usage.Account+"|"+usage.Status+"|"+usage.Error+"|"+usage.PlanError)
+			lines = append(lines, usage.Provider+"|"+usage.ID+"|"+usage.Account+"|"+usage.Status+"|"+usage.Error+"|"+usage.PlanError)
 		}
 		return lines
 	}
-	want := []string{"volcengine|volc|Running||", "chatgpt|gpt|plus||", "chatgpt|expired||需要重新授权|"}
+	want := []string{"volcengine||volc|Running||", "chatgpt|id-1|gpt|plus||", "chatgpt|id-2|expired||需要重新授权|"}
 	if got := summary(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("results = %q", got)
 	}
 	// 运行期间在页面上增删账号后，下一次查询立即生效。
-	client.names = nil
+	client.accounts = nil
 	if got := summary(); !reflect.DeepEqual(got, want[:1]) {
 		t.Fatalf("results = %q", got)
 	}
 	client.listErr = errors.New("database is locked")
-	if got := summary(); !reflect.DeepEqual(got, []string{want[0], "chatgpt|ChatGPT||database is locked|"}) {
+	if got := summary(); !reflect.DeepEqual(got, []string{want[0], "chatgpt||ChatGPT||database is locked|"}) {
 		t.Fatalf("results = %q", got)
 	}
 	// ChatGPT 没有到期日期和发票，不出现在账号信息和开票里。

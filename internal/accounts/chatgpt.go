@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"net/http"
@@ -48,10 +49,11 @@ const chatGPTTemplates = `{{define "chatgpt-head"}}<!doctype html>
           <td data-label="操作"><span class="actions">
             <form method="post" action="/accounts/chatgpt">
               <input type="hidden" name="token" value="{{$.Token}}">
-              <input type="hidden" name="name" value="{{.Name}}">
+              <input type="hidden" name="id" value="{{.ID}}">
               <button type="submit" name="action" value="reauthorize" class="secondary">重新授权</button>
             </form>
-            <a href="/accounts/chatgpt?delete={{.Name}}">删除</a>
+            <a href="/accounts/chatgpt?rename={{.ID}}">改名</a>
+            <a href="/accounts/chatgpt?delete={{.ID}}">删除</a>
           </span></td>
         </tr>
       {{- end}}
@@ -63,7 +65,7 @@ const chatGPTTemplates = `{{define "chatgpt-head"}}<!doctype html>
     <h2>添加账号</h2>
     <form method="post" action="/accounts/chatgpt" class="stack">
       <input type="hidden" name="token" value="{{.Token}}">
-      <label for="name">账号名称，会显示在用量汇总和通知里，添加后不能修改</label>
+      <label for="name">账号名称，会显示在用量汇总和通知里</label>
       <input type="text" id="name" name="name" required maxlength="60" autocomplete="off">
       <button type="submit" name="action" value="authorize">生成授权链接</button>
     </form>
@@ -75,7 +77,7 @@ const chatGPTTemplates = `{{define "chatgpt-head"}}<!doctype html>
 {{define "chatgpt-authorize"}}{{template "chatgpt-head"}}<body>
   <main>
     <nav aria-label="页面操作"><a href="/accounts/chatgpt">取消</a></nav>
-    <h1>{{if .Reauthorize}}重新授权{{else}}授权{{end}} {{.Name}}</h1>
+    <h1>{{if .AccountID}}重新授权{{else}}授权{{end}} {{.Name}}</h1>
     <div class="muted">30 分钟内有效，只能使用一次。</div>
     {{- if .Problem}}
     <p class="notice warn" role="alert">{{.Problem}}</p>
@@ -116,14 +118,33 @@ const chatGPTTemplates = `{{define "chatgpt-head"}}<!doctype html>
 </html>
 {{end}}
 
+{{define "chatgpt-rename"}}{{template "chatgpt-head"}}<body>
+  <main>
+    <nav aria-label="页面操作"><a href="/accounts/chatgpt">取消</a></nav>
+    <h1>修改账号名称</h1>
+    {{- if .Problem}}
+    <p class="notice warn" role="alert">{{.Problem}}</p>
+    {{- end}}
+    <form method="post" action="/accounts/chatgpt" class="stack spaced">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <label for="name">新名称</label>
+      <input type="text" id="name" name="name" value="{{.Name}}" required maxlength="60" autocomplete="off">
+      <button type="submit" name="action" value="rename">保存</button>
+    </form>
+  </main>
+</body>
+</html>
+{{end}}
+
 {{define "chatgpt-delete"}}{{template "chatgpt-head"}}<body>
   <main>
     <nav aria-label="页面操作"><a href="/accounts/chatgpt">取消</a></nav>
     <h1>删除 {{.Name}}</h1>
-    <p>删除后不再查询这个账号，保存的凭证会一并删除，已记录的历史用量会保留。</p>
+    <p>删除后不再查询这个账号，保存的凭证会一并删除。以后重新添加会当成新账号，历史用量重新开始记录。</p>
     <form method="post" action="/accounts/chatgpt">
       <input type="hidden" name="token" value="{{.Token}}">
-      <input type="hidden" name="name" value="{{.Name}}">
+      <input type="hidden" name="id" value="{{.ID}}">
       <button type="submit" name="action" value="delete">确认删除</button>
     </form>
   </main>
@@ -145,11 +166,14 @@ const chatGPTTemplates = `{{define "chatgpt-head"}}<!doctype html>
 // credentials, so the page may show them.
 type ChatGPTManager interface {
 	Accounts(ctx context.Context) ([]model.ChatGPTAccount, error)
-	Authorize(ctx context.Context, name string, reauthorize bool) (state string, err error)
+	Account(ctx context.Context, id string) (model.ChatGPTAccount, error)
+	Authorize(ctx context.Context, name string) (state string, err error)
+	Reauthorize(ctx context.Context, id string) (state string, err error)
 	Pending(state string) (model.ChatGPTAuthorization, bool)
-	Complete(ctx context.Context, state, callback string) (name string, err error)
-	Delete(ctx context.Context, name string) error
-	GetCodingPlanUsage(ctx context.Context, name string) (model.Usage, error)
+	Complete(ctx context.Context, state, callback string) (model.ChatGPTAccount, error)
+	Rename(ctx context.Context, id, name string) error
+	Delete(ctx context.Context, id string) error
+	GetCodingPlanUsage(ctx context.Context, id string) (model.Usage, error)
 }
 
 type chatGPTListPage struct {
@@ -171,7 +195,9 @@ type chatGPTDonePage struct {
 
 type chatGPTPeriod struct{ Label, Percent string }
 
-type chatGPTDeletePage struct{ Name, Token string }
+type chatGPTRenamePage struct{ Token, ID, Name, Problem string }
+
+type chatGPTDeletePage struct{ Token, ID, Name string }
 
 func (handler *Handler) serveChatGPT(writer http.ResponseWriter, request *http.Request) {
 	switch request.Method {
@@ -196,13 +222,21 @@ func (handler *Handler) showChatGPT(writer http.ResponseWriter, request *http.Re
 		handler.render(writer, http.StatusOK, "chatgpt-authorize", chatGPTAuthorizePage{ChatGPTAuthorization: authorization, Token: handler.formToken})
 		return
 	}
-	if name := query.Get("delete"); name != "" {
-		handler.render(writer, http.StatusOK, "chatgpt-delete", chatGPTDeletePage{Name: name, Token: handler.formToken})
+	if id := cmp.Or(query.Get("rename"), query.Get("delete")); id != "" {
+		account, err := handler.chatGPT.Account(request.Context(), id)
+		switch {
+		case err != nil:
+			handler.failChatGPT(writer, "读取账号", err)
+		case query.Get("rename") != "":
+			handler.render(writer, http.StatusOK, "chatgpt-rename", chatGPTRenamePage{Token: handler.formToken, ID: account.ID, Name: account.Name})
+		default:
+			handler.render(writer, http.StatusOK, "chatgpt-delete", chatGPTDeletePage{Token: handler.formToken, ID: account.ID, Name: account.Name})
+		}
 		return
 	}
 	accounts, err := handler.chatGPT.Accounts(request.Context())
 	if err != nil {
-		handler.failChatGPT(writer, "读取账号", "", err)
+		handler.failChatGPT(writer, "读取账号", err)
 		return
 	}
 	handler.render(writer, http.StatusOK, "chatgpt-list", chatGPTListPage{Token: handler.formToken, Accounts: accounts})
@@ -221,46 +255,60 @@ func (handler *Handler) changeChatGPT(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	name := form.Get("name")
-	switch action := form.Get("action"); action {
-	case "authorize", "reauthorize":
-		state, err := handler.chatGPT.Authorize(request.Context(), name, action == "reauthorize")
-		if err != nil {
-			handler.failChatGPT(writer, "开始授权", name, err)
-			return
-		}
-		http.Redirect(writer, request, ChatGPTPath+"?state="+url.QueryEscape(state), http.StatusSeeOther)
+	ctx, id, name := request.Context(), form.Get("id"), form.Get("name")
+	switch form.Get("action") {
+	case "authorize":
+		state, err := handler.chatGPT.Authorize(ctx, name)
+		handler.openAuthorization(writer, request, state, err)
+	case "reauthorize":
+		state, err := handler.chatGPT.Reauthorize(ctx, id)
+		handler.openAuthorization(writer, request, state, err)
 	case "complete":
 		handler.completeChatGPT(writer, request, form.Get("state"), form.Get("callback"))
-	case "delete":
-		if err := handler.chatGPT.Delete(request.Context(), name); err != nil {
-			handler.failChatGPT(writer, "删除账号", name, err)
+	case "rename":
+		if err := handler.chatGPT.Rename(ctx, id, name); err != nil {
+			handler.render(writer, http.StatusBadRequest, "chatgpt-rename", chatGPTRenamePage{Token: handler.formToken, ID: id, Name: name, Problem: err.Error()})
 			return
 		}
-		handler.logger.Info("ChatGPT 账号已删除", "account", name)
+		handler.logger.Info("ChatGPT 账号已改名", "id", id, "account", name)
+		http.Redirect(writer, request, ChatGPTPath, http.StatusSeeOther)
+	case "delete":
+		if err := handler.chatGPT.Delete(ctx, id); err != nil {
+			handler.failChatGPT(writer, "删除账号", err)
+			return
+		}
+		handler.logger.Info("ChatGPT 账号已删除", "id", id)
 		http.Redirect(writer, request, ChatGPTPath, http.StatusSeeOther)
 	default:
 		handler.render(writer, http.StatusBadRequest, "chatgpt-error", "不支持的操作。")
 	}
 }
 
+func (handler *Handler) openAuthorization(writer http.ResponseWriter, request *http.Request, state string, err error) {
+	if err != nil {
+		handler.failChatGPT(writer, "开始授权", err)
+		return
+	}
+	http.Redirect(writer, request, ChatGPTPath+"?state="+url.QueryEscape(state), http.StatusSeeOther)
+}
+
 func (handler *Handler) completeChatGPT(writer http.ResponseWriter, request *http.Request, state, callback string) {
-	name, err := handler.chatGPT.Complete(request.Context(), state, callback)
+	account, err := handler.chatGPT.Complete(request.Context(), state, callback)
 	if err != nil {
 		// 只是地址粘贴错了，留在原页面重新粘贴即可。
 		if authorization, pending := handler.chatGPT.Pending(state); pending {
 			handler.render(writer, http.StatusBadRequest, "chatgpt-authorize", chatGPTAuthorizePage{ChatGPTAuthorization: authorization, Token: handler.formToken, Problem: err.Error()})
 			return
 		}
-		handler.failChatGPT(writer, "完成授权", name, err)
+		handler.failChatGPT(writer, "完成授权", err)
 		return
 	}
-	handler.logger.Info("ChatGPT 账号已授权", "account", name)
+	handler.logger.Info("ChatGPT 账号已授权", "account", account.Name)
 
-	page := chatGPTDonePage{Name: name}
-	usage, err := handler.chatGPT.GetCodingPlanUsage(request.Context(), name)
+	page := chatGPTDonePage{Name: account.Name}
+	usage, err := handler.chatGPT.GetCodingPlanUsage(request.Context(), account.ID)
 	if err != nil {
-		handler.logger.Warn("授权后查询 ChatGPT 用量失败", "account", name, "error", err)
+		handler.logger.Warn("授权后查询 ChatGPT 用量失败", "account", account.Name, "error", err)
 		page.Problem = err.Error()
 	}
 	for _, period := range usage.Periods {
@@ -269,7 +317,7 @@ func (handler *Handler) completeChatGPT(writer http.ResponseWriter, request *htt
 	handler.render(writer, http.StatusOK, "chatgpt-done", page)
 }
 
-func (handler *Handler) failChatGPT(writer http.ResponseWriter, operation, name string, err error) {
-	handler.logger.Warn("ChatGPT 账号操作失败", "operation", operation, "account", name, "error", err)
+func (handler *Handler) failChatGPT(writer http.ResponseWriter, operation string, err error) {
+	handler.logger.Warn("ChatGPT 账号操作失败", "operation", operation, "error", err)
 	handler.render(writer, http.StatusBadRequest, "chatgpt-error", operation+"失败："+err.Error())
 }

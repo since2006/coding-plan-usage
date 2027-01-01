@@ -68,12 +68,13 @@ func TestRecordUsageSkipsFailedAccounts(t *testing.T) {
 			{Level: model.LevelWeekly, Percent: 40},
 		}},
 		{Account: "b", Provider: "chatgpt", Error: "timeout"},
+		{ID: "id-1", Account: "c", Provider: "chatgpt", Periods: []model.Period{{Level: model.LevelWeekly, Percent: 50}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows, err := database.sql.Query(`SELECT sampled_at || '|' || provider || '|' || account || '|' || level || '|' || percent || '|' || ifnull(reset_at, 'null')
-		FROM usage_samples ORDER BY level`)
+		FROM usage_samples ORDER BY provider DESC, level`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestRecordUsageSkipsFailedAccounts(t *testing.T) {
 		}
 		got = append(got, row)
 	}
-	want := "1800000000|zhipu|a|session|12.5|1800003600\n1800000000|zhipu|a|weekly|40.0|null"
+	want := "1800000000|zhipu|a|session|12.5|1800003600\n1800000000|zhipu|a|weekly|40.0|null\n1800000000|chatgpt|id-1|weekly|50.0|null"
 	if strings.Join(got, "\n") != want {
 		t.Fatalf("rows = %q, want %q", got, want)
 	}
@@ -99,25 +100,26 @@ func TestChatGPTTokensAreEncryptedAndKeyed(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	identity := model.ChatGPTIdentity{AccountID: "acc", UserID: "user", Email: "a@example.com", PlanType: "plus"}
 	tokens := model.ChatGPTTokens{AccessToken: "plain-access", RefreshToken: "plain-refresh", ExpiresAt: now.Add(time.Hour)}
-	if err := database.AddChatGPTAccount(ctx, "main", identity, tokens, now); err != nil {
+	id, err := database.AddChatGPTAccount(ctx, "main", identity, tokens, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	account, loaded, err := database.ChatGPTCredentials(ctx, "main")
-	if err != nil || loaded != tokens || account.Identity != identity {
+	account, loaded, err := database.ChatGPTCredentials(ctx, id)
+	if err != nil || loaded != tokens || account.Identity != identity || account.Name != "main" {
 		t.Fatalf("credentials = %+v %+v, %v", account, loaded, err)
 	}
-	if err := database.AddChatGPTAccount(ctx, "other", identity, tokens, now); err == nil {
+	if _, err := database.AddChatGPTAccount(ctx, "other", identity, tokens, now); err == nil {
 		t.Fatal("the same login must not be added twice")
 	}
 
-	if err := database.MarkChatGPTReauth(ctx, "main", "expired", now); err != nil {
+	if err := database.MarkChatGPTReauth(ctx, id, "expired", now); err != nil {
 		t.Fatal(err)
 	}
 	tokens.RefreshToken = "plain-rotated"
-	if err := database.SaveChatGPTTokens(ctx, "main", identity, tokens, now); err != nil {
+	if err := database.SaveChatGPTTokens(ctx, id, identity, tokens, now); err != nil {
 		t.Fatal(err)
 	}
-	if account, loaded, err = database.ChatGPTCredentials(ctx, "main"); err != nil || loaded != tokens || account.ReauthReason != "" {
+	if account, loaded, err = database.ChatGPTCredentials(ctx, id); err != nil || loaded != tokens || account.ReauthReason != "" {
 		t.Fatalf("after save = %+v %+v, %v", account, loaded, err)
 	}
 	_ = database.Close()
@@ -136,7 +138,7 @@ func TestChatGPTTokensAreEncryptedAndKeyed(t *testing.T) {
 		}
 	}
 	other := open(t, path, bytes.Repeat([]byte{8}, 32))
-	if _, _, err := other.ChatGPTCredentials(ctx, "main"); err == nil || !strings.Contains(err.Error(), "encryption_key") {
+	if _, _, err := other.ChatGPTCredentials(ctx, id); err == nil || !strings.Contains(err.Error(), "encryption_key") {
 		t.Fatalf("wrong key error = %v", err)
 	}
 }
@@ -146,12 +148,13 @@ func TestChatGPTRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	first, second := open(t, path, testKey), open(t, path, testKey)
 	now := time.Unix(1_800_000_000, 0)
-	if err := first.AddChatGPTAccount(ctx, "main", model.ChatGPTIdentity{AccountID: "acc", UserID: "user"}, model.ChatGPTTokens{}, now); err != nil {
+	id, err := first.AddChatGPTAccount(ctx, "main", model.ChatGPTIdentity{AccountID: "acc", UserID: "user"}, model.ChatGPTTokens{}, now)
+	if err != nil {
 		t.Fatal(err)
 	}
 	acquire := func(database *DB, at time.Time) bool {
 		t.Helper()
-		acquired, err := database.AcquireChatGPTRefresh(ctx, "main", at, at.Add(time.Minute))
+		acquired, err := database.AcquireChatGPTRefresh(ctx, id, at, at.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +166,7 @@ func TestChatGPTRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
 	if !acquire(second, now.Add(time.Minute)) {
 		t.Fatal("an expired lease must be available again")
 	}
-	if err := second.ReleaseChatGPTRefresh(ctx, "main"); err != nil {
+	if err := second.ReleaseChatGPTRefresh(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if !acquire(first, now.Add(time.Minute)) {
@@ -171,5 +174,35 @@ func TestChatGPTRefreshLeaseIsExclusiveAcrossConnections(t *testing.T) {
 	}
 	if err := first.DeleteChatGPTAccount(ctx, "missing"); !errors.Is(err, ErrAccountNotFound) {
 		t.Fatalf("delete missing = %v", err)
+	}
+}
+
+func TestHistorySurvivesRename(t *testing.T) {
+	ctx := context.Background()
+	database := open(t, filepath.Join(t.TempDir(), "usage.db"), testKey)
+	now := time.Unix(1_800_000_000, 0)
+	identity := model.ChatGPTIdentity{AccountID: "acc", UserID: "user"}
+	id, err := database.AddChatGPTAccount(ctx, "old", identity, model.ChatGPTTokens{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := []model.AccountUsage{{ID: id, Account: "old", Provider: "chatgpt", Periods: []model.Period{{Level: model.LevelWeekly, Percent: 50}}}}
+	if err := database.RecordUsage(ctx, now, usage); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RenameChatGPTAccount(ctx, id, "new", now); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := database.sql.QueryRow("SELECT name FROM usage_samples JOIN chatgpt_accounts ON id = account").Scan(&name); err != nil || name != "new" {
+		t.Fatalf("name = %q, %v", name, err)
+	}
+
+	// 删除后重新添加同一个登录，当成新账号。
+	if err := database.DeleteChatGPTAccount(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := database.AddChatGPTAccount(ctx, "new", identity, model.ChatGPTTokens{}, now); err != nil || again == id {
+		t.Fatalf("ID = %q, %v", again, err)
 	}
 }

@@ -29,7 +29,7 @@ func (database *DB) RecordUsage(ctx context.Context, sampledAt time.Time, usages
 				if period.ResetAt != nil {
 					resetAt = sql.NullInt64{Int64: period.ResetAt.Unix(), Valid: true}
 				}
-				if _, err := statement.ExecContext(ctx, sampledAt.Unix(), usage.Provider, usage.Account, period.Level, period.Percent, resetAt); err != nil {
+				if _, err := statement.ExecContext(ctx, sampledAt.Unix(), usage.Provider, usage.Key(), period.Level, period.Percent, resetAt); err != nil {
 					return fmt.Errorf("写入用量记录: %w", err)
 				}
 			}

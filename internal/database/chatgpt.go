@@ -18,7 +18,7 @@ var (
 
 // ChatGPTAccounts lists the authorized logins in the order they were added.
 func (database *DB) ChatGPTAccounts(ctx context.Context) ([]model.ChatGPTAccount, error) {
-	rows, err := database.sql.QueryContext(ctx, `SELECT name, account_id, user_id, email, plan_type, reauth_reason
+	rows, err := database.sql.QueryContext(ctx, `SELECT id, name, account_id, user_id, email, plan_type, reauth_reason
 		FROM chatgpt_accounts ORDER BY created_at, name`)
 	if err != nil {
 		return nil, fmt.Errorf("读取 ChatGPT 账号: %w", err)
@@ -28,7 +28,7 @@ func (database *DB) ChatGPTAccounts(ctx context.Context) ([]model.ChatGPTAccount
 	for rows.Next() {
 		var account model.ChatGPTAccount
 		identity := &account.Identity
-		if err := rows.Scan(&account.Name, &identity.AccountID, &identity.UserID, &identity.Email, &identity.PlanType, &account.ReauthReason); err != nil {
+		if err := rows.Scan(&account.ID, &account.Name, &identity.AccountID, &identity.UserID, &identity.Email, &identity.PlanType, &account.ReauthReason); err != nil {
 			return nil, fmt.Errorf("读取 ChatGPT 账号: %w", err)
 		}
 		accounts = append(accounts, account)
@@ -40,14 +40,14 @@ func (database *DB) ChatGPTAccounts(ctx context.Context) ([]model.ChatGPTAccount
 }
 
 // ChatGPTCredentials returns one login together with its decrypted tokens.
-func (database *DB) ChatGPTCredentials(ctx context.Context, name string) (model.ChatGPTAccount, model.ChatGPTTokens, error) {
-	account := model.ChatGPTAccount{Name: name}
+func (database *DB) ChatGPTCredentials(ctx context.Context, id string) (model.ChatGPTAccount, model.ChatGPTTokens, error) {
+	account := model.ChatGPTAccount{ID: id}
 	identity := &account.Identity
 	var accessToken, refreshToken []byte
 	var expiresAt int64
-	err := database.sql.QueryRowContext(ctx, `SELECT account_id, user_id, email, plan_type, reauth_reason, access_token, refresh_token, expires_at
-		FROM chatgpt_accounts WHERE name = ?`, name).
-		Scan(&identity.AccountID, &identity.UserID, &identity.Email, &identity.PlanType, &account.ReauthReason, &accessToken, &refreshToken, &expiresAt)
+	err := database.sql.QueryRowContext(ctx, `SELECT name, account_id, user_id, email, plan_type, reauth_reason, access_token, refresh_token, expires_at
+		FROM chatgpt_accounts WHERE id = ?`, id).
+		Scan(&account.Name, &identity.AccountID, &identity.UserID, &identity.Email, &identity.PlanType, &account.ReauthReason, &accessToken, &refreshToken, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return account, model.ChatGPTTokens{}, ErrAccountNotFound
 	}
@@ -64,62 +64,69 @@ func (database *DB) ChatGPTCredentials(ctx context.Context, name string) (model.
 	return account, tokens, nil
 }
 
-// AddChatGPTAccount stores a new login. Names and logins are both unique.
-func (database *DB) AddChatGPTAccount(ctx context.Context, name string, identity model.ChatGPTIdentity, tokens model.ChatGPTTokens, now time.Time) error {
+// AddChatGPTAccount stores a new login and returns its ID. Names and logins are
+// both unique.
+func (database *DB) AddChatGPTAccount(ctx context.Context, name string, identity model.ChatGPTIdentity, tokens model.ChatGPTTokens, now time.Time) (string, error) {
 	accessToken, refreshToken, err := database.encryptTokens(tokens)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = database.sql.ExecContext(ctx, `INSERT INTO chatgpt_accounts
+	var id string
+	err = database.sql.QueryRowContext(ctx, `INSERT INTO chatgpt_accounts
 		(name, account_id, user_id, email, plan_type, access_token, refresh_token, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		name, identity.AccountID, identity.UserID, identity.Email, identity.PlanType, accessToken, refreshToken, tokens.ExpiresAt.Unix(), now.Unix(), now.Unix())
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`,
+		name, identity.AccountID, identity.UserID, identity.Email, identity.PlanType, accessToken, refreshToken, tokens.ExpiresAt.Unix(), now.Unix(), now.Unix()).Scan(&id)
 	if err != nil {
-		return fmt.Errorf("保存 ChatGPT 账号: %w", err)
+		return "", fmt.Errorf("保存 ChatGPT 账号: %w", err)
 	}
-	return nil
+	return id, nil
 }
 
 // SaveChatGPTTokens replaces the tokens of an existing login and clears its
 // reauthorization mark. The login itself never changes.
-func (database *DB) SaveChatGPTTokens(ctx context.Context, name string, identity model.ChatGPTIdentity, tokens model.ChatGPTTokens, now time.Time) error {
+func (database *DB) SaveChatGPTTokens(ctx context.Context, id string, identity model.ChatGPTIdentity, tokens model.ChatGPTTokens, now time.Time) error {
 	accessToken, refreshToken, err := database.encryptTokens(tokens)
 	if err != nil {
 		return err
 	}
 	return database.updateAccount(ctx, `UPDATE chatgpt_accounts
 		SET email = ?, plan_type = ?, access_token = ?, refresh_token = ?, expires_at = ?, reauth_reason = '', updated_at = ?
-		WHERE name = ?`,
-		identity.Email, identity.PlanType, accessToken, refreshToken, tokens.ExpiresAt.Unix(), now.Unix(), name)
+		WHERE id = ?`,
+		identity.Email, identity.PlanType, accessToken, refreshToken, tokens.ExpiresAt.Unix(), now.Unix(), id)
 }
 
 // SaveChatGPTPlan records the plan reported along with the usage.
-func (database *DB) SaveChatGPTPlan(ctx context.Context, name, planType string) error {
-	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET plan_type = ? WHERE name = ?", planType, name)
+func (database *DB) SaveChatGPTPlan(ctx context.Context, id, planType string) error {
+	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET plan_type = ? WHERE id = ?", planType, id)
 }
 
 // MarkChatGPTReauth stops further refresh attempts until the login is
 // authorized again.
-func (database *DB) MarkChatGPTReauth(ctx context.Context, name, reason string, now time.Time) error {
-	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET reauth_reason = ?, updated_at = ? WHERE name = ?", reason, now.Unix(), name)
+func (database *DB) MarkChatGPTReauth(ctx context.Context, id, reason string, now time.Time) error {
+	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET reauth_reason = ?, updated_at = ? WHERE id = ?", reason, now.Unix(), id)
 }
 
-func (database *DB) DeleteChatGPTAccount(ctx context.Context, name string) error {
-	return database.updateAccount(ctx, "DELETE FROM chatgpt_accounts WHERE name = ?", name)
+func (database *DB) RenameChatGPTAccount(ctx context.Context, id, name string, now time.Time) error {
+	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET name = ?, updated_at = ? WHERE id = ?", name, now.Unix(), id)
+}
+
+func (database *DB) DeleteChatGPTAccount(ctx context.Context, id string) error {
+	return database.updateAccount(ctx, "DELETE FROM chatgpt_accounts WHERE id = ?", id)
 }
 
 // AcquireChatGPTRefresh makes the caller the only one, across goroutines and
 // processes, that may refresh this login until the lease ends.
-func (database *DB) AcquireChatGPTRefresh(ctx context.Context, name string, now, until time.Time) (bool, error) {
-	err := database.updateAccount(ctx, "UPDATE chatgpt_accounts SET refresh_lease_until = ? WHERE name = ? AND refresh_lease_until <= ?", until.Unix(), name, now.Unix())
+func (database *DB) AcquireChatGPTRefresh(ctx context.Context, id string, now, until time.Time) (bool, error) {
+	err := database.updateAccount(ctx, "UPDATE chatgpt_accounts SET refresh_lease_until = ? WHERE id = ? AND refresh_lease_until <= ?", until.Unix(), id, now.Unix())
 	if errors.Is(err, ErrAccountNotFound) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func (database *DB) ReleaseChatGPTRefresh(ctx context.Context, name string) error {
-	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET refresh_lease_until = 0 WHERE name = ?", name)
+func (database *DB) ReleaseChatGPTRefresh(ctx context.Context, id string) error {
+	return database.updateAccount(ctx, "UPDATE chatgpt_accounts SET refresh_lease_until = 0 WHERE id = ?", id)
 }
 
 func (database *DB) updateAccount(ctx context.Context, statement string, arguments ...any) error {

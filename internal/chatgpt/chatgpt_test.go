@@ -121,14 +121,28 @@ func newTestManager(t *testing.T, fake *fakeOpenAI, path string) (*Manager, *dat
 	return NewManager(client, store, []string{"volc"}, slog.New(slog.NewTextHandler(io.Discard, nil))), store
 }
 
-func authorize(t *testing.T, manager *Manager, name string, reauthorize bool) error {
+func authorize(t *testing.T, manager *Manager, name string) (string, error) {
 	t.Helper()
-	state, err := manager.Authorize(context.Background(), name, reauthorize)
+	state, err := manager.Authorize(context.Background(), name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = manager.Complete(context.Background(), state, redirectURI+"?code=the-code&scope=openid&state="+state)
+	return complete(manager, state)
+}
+
+func reauthorize(t *testing.T, manager *Manager, id string) error {
+	t.Helper()
+	state, err := manager.Reauthorize(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = complete(manager, state)
 	return err
+}
+
+func complete(manager *Manager, state string) (string, error) {
+	account, err := manager.Complete(context.Background(), state, redirectURI+"?code=the-code&scope=openid&state="+state)
+	return account.ID, err
 }
 
 func TestAuthorizeAddsAccountAndReadsUsage(t *testing.T) {
@@ -136,7 +150,7 @@ func TestAuthorizeAddsAccountAndReadsUsage(t *testing.T) {
 	manager, _ := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
 	ctx := context.Background()
 
-	state, err := manager.Authorize(ctx, " main ", false)
+	state, err := manager.Authorize(ctx, " main ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,9 +176,9 @@ func TestAuthorizeAddsAccountAndReadsUsage(t *testing.T) {
 		}
 	}
 	// 换成别的域名、带上引导后缀的地址也能识别。
-	name, err := manager.Complete(ctx, state, "\n https://monitor.example.com/auth/callback?code=the-code&state="+state+stateSuffix+" \n")
-	if err != nil || name != "main" {
-		t.Fatalf("Complete() = %q, %v", name, err)
+	account, err := manager.Complete(ctx, state, "\n https://monitor.example.com/auth/callback?code=the-code&state="+state+stateSuffix+" \n")
+	if err != nil || account.Name != "main" || account.ID == "" {
+		t.Fatalf("Complete() = %+v, %v", account, err)
 	}
 	if got := fake.lastForm; got.Get("code") != "the-code" || got.Get("redirect_uri") != redirectURI || authorizationURL(state, got.Get("code_verifier")) != pending.URL {
 		t.Fatalf("exchange form = %v", got)
@@ -173,7 +187,7 @@ func TestAuthorizeAddsAccountAndReadsUsage(t *testing.T) {
 		t.Fatal("a completed login must not be reusable")
 	}
 
-	usage, err := manager.GetCodingPlanUsage(ctx, "main")
+	usage, err := manager.GetCodingPlanUsage(ctx, account.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,23 +203,54 @@ func TestAuthorizeRejectsConflicts(t *testing.T) {
 	fake := newFakeOpenAI(t)
 	manager, _ := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
 	ctx := context.Background()
-	if err := authorize(t, manager, "main", false); err != nil {
+	id, err := authorize(t, manager, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"", "main", "volc", "a\nb", strings.Repeat("长", maxNameLength+1)} {
-		if _, err := manager.Authorize(ctx, name, false); err == nil {
+		if _, err := manager.Authorize(ctx, name); err == nil {
 			t.Errorf("Authorize(%q) succeeded", name)
 		}
 	}
-	if _, err := manager.Authorize(ctx, "missing", true); err == nil {
+	if _, err := manager.Reauthorize(ctx, "missing"); err == nil {
 		t.Error("an unknown account cannot be reauthorized")
 	}
-	if err := authorize(t, manager, "copy", false); err == nil || !strings.Contains(err.Error(), "main") {
+	if _, err := authorize(t, manager, "copy"); err == nil || !strings.Contains(err.Error(), "main") {
 		t.Errorf("duplicate login error = %v", err)
 	}
 	fake.userID = "user-b"
-	if err := authorize(t, manager, "main", true); err == nil || !strings.Contains(err.Error(), "不一致") {
+	if err := reauthorize(t, manager, id); err == nil || !strings.Contains(err.Error(), "不一致") {
 		t.Errorf("different login error = %v", err)
+	}
+}
+
+func TestRename(t *testing.T) {
+	fake := newFakeOpenAI(t)
+	manager, _ := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
+	ctx := context.Background()
+	id, err := authorize(t, manager, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.userID = "user-b"
+	if _, err := authorize(t, manager, "other"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{" ", "other", "volc", "a\nb"} {
+		if err := manager.Rename(ctx, id, name); err == nil {
+			t.Errorf("Rename(%q) succeeded", name)
+		}
+	}
+	if err := manager.Rename(ctx, "missing", "free"); err == nil {
+		t.Error("an unknown account cannot be renamed")
+	}
+	for _, name := range []string{"main", " renamed "} { // 保存原名称不算冲突
+		if err := manager.Rename(ctx, id, name); err != nil {
+			t.Fatalf("Rename(%q) = %v", name, err)
+		}
+	}
+	if account, err := manager.Account(ctx, id); err != nil || account.Name != "renamed" {
+		t.Errorf("account = %+v, %v", account, err)
 	}
 }
 
@@ -213,17 +258,17 @@ func TestPendingAuthorizationsExpireAndAreBounded(t *testing.T) {
 	manager, _ := newTestManager(t, newFakeOpenAI(t), filepath.Join(t.TempDir(), "usage.db"))
 	now := time.Unix(1_800_000_000, 0)
 	manager.now = func() time.Time { return now }
-	first, _ := manager.Authorize(context.Background(), "first", false)
+	first, _ := manager.Authorize(context.Background(), "first")
 	for range maxPendingAuthorizations {
 		now = now.Add(time.Second)
-		if _, err := manager.Authorize(context.Background(), "next", false); err != nil {
+		if _, err := manager.Authorize(context.Background(), "next"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, exists := manager.Pending(first); exists || len(manager.pending) != maxPendingAuthorizations {
 		t.Fatalf("pending = %d, oldest kept = %t", len(manager.pending), exists)
 	}
-	last, _ := manager.Authorize(context.Background(), "last", false)
+	last, _ := manager.Authorize(context.Background(), "last")
 	now = now.Add(authorizationLifetime + time.Second)
 	if _, exists := manager.Pending(last); exists {
 		t.Fatal("an old login must expire")
@@ -237,7 +282,8 @@ func TestConcurrentQueriesRefreshOnlyOnce(t *testing.T) {
 	// 第二个实例使用独立连接，相当于服务运行时又执行了 once。
 	second, _ := newTestManager(t, fake, path)
 	fake.lifetime = time.Minute // 短于 refreshAhead，下次查询必须刷新
-	if err := authorize(t, first, "main", false); err != nil {
+	id, err := authorize(t, first, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
 	fake.lifetime, fake.refreshDelay = 24*time.Hour, 50*time.Millisecond
@@ -246,7 +292,7 @@ func TestConcurrentQueriesRefreshOnlyOnce(t *testing.T) {
 	for index := range 6 {
 		group.Go(func() {
 			manager := []*Manager{first, second}[index%2]
-			if _, err := manager.GetCodingPlanUsage(context.Background(), "main"); err != nil {
+			if _, err := manager.GetCodingPlanUsage(context.Background(), id); err != nil {
 				t.Errorf("query %d: %v", index, err)
 			}
 		})
@@ -261,18 +307,19 @@ func TestRejectedTokenIsRefreshedAndRetried(t *testing.T) {
 	fake := newFakeOpenAI(t)
 	manager, store := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
 	ctx := context.Background()
-	if err := authorize(t, manager, "main", false); err != nil {
+	id, err := authorize(t, manager, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
-	account, tokens, err := store.ChatGPTCredentials(ctx, "main")
+	account, tokens, err := store.ChatGPTCredentials(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tokens.AccessToken = jwt(map[string]any{"revoked": true})
-	if err := store.SaveChatGPTTokens(ctx, "main", account.Identity, tokens, time.Now()); err != nil {
+	if err := store.SaveChatGPTTokens(ctx, id, account.Identity, tokens, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.GetCodingPlanUsage(ctx, "main"); err != nil {
+	if _, err := manager.GetCodingPlanUsage(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if fake.refreshes.Load() != 1 || fake.usageCalls.Load() != 2 {
@@ -284,20 +331,21 @@ func TestRefreshSurvivesCancelledRequest(t *testing.T) {
 	fake := newFakeOpenAI(t)
 	manager, store := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
 	fake.lifetime = time.Minute
-	if err := authorize(t, manager, "main", false); err != nil {
+	id, err := authorize(t, manager, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
 	fake.lifetime, fake.refreshDelay = 24*time.Hour, 100*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(30*time.Millisecond, cancel)
-	_, _ = manager.GetCodingPlanUsage(ctx, "main")
+	_, _ = manager.GetCodingPlanUsage(ctx, id)
 	if ctx.Err() == nil || fake.refreshes.Load() != 1 {
 		t.Fatal("the request must be cancelled while refreshing")
 	}
-	if _, tokens, err := store.ChatGPTCredentials(context.Background(), "main"); err != nil || tokens.RefreshToken != "refresh-2" {
+	if _, tokens, err := store.ChatGPTCredentials(context.Background(), id); err != nil || tokens.RefreshToken != "refresh-2" {
 		t.Fatalf("rotated token was lost: %q, %v", tokens.RefreshToken, err)
 	}
-	if _, err := manager.GetCodingPlanUsage(context.Background(), "main"); err != nil {
+	if _, err := manager.GetCodingPlanUsage(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -307,14 +355,15 @@ func TestRefreshFailures(t *testing.T) {
 	manager, store := newTestManager(t, fake, filepath.Join(t.TempDir(), "usage.db"))
 	ctx := context.Background()
 	fake.lifetime = time.Minute
-	if err := authorize(t, manager, "main", false); err != nil {
+	id, err := authorize(t, manager, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	// 服务端临时故障：保留凭证，下次继续尝试。
 	fake.refreshFails = http.StatusBadGateway
 	for range 2 {
-		if _, err := manager.GetCodingPlanUsage(ctx, "main"); err == nil || !strings.Contains(err.Error(), "502") || strings.Contains(err.Error(), "secret") {
+		if _, err := manager.GetCodingPlanUsage(ctx, id); err == nil || !strings.Contains(err.Error(), "502") || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("temporary failure = %v", err)
 		}
 	}
@@ -324,13 +373,13 @@ func TestRefreshFailures(t *testing.T) {
 
 	// refresh token 已作废：标记后不再请求，重新授权后恢复。
 	fake.refreshFails = 0
-	account, tokens, _ := store.ChatGPTCredentials(ctx, "main")
+	account, tokens, _ := store.ChatGPTCredentials(ctx, id)
 	tokens.RefreshToken = "refresh-used"
-	if err := store.SaveChatGPTTokens(ctx, "main", account.Identity, tokens, time.Now()); err != nil {
+	if err := store.SaveChatGPTTokens(ctx, id, account.Identity, tokens, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		_, err := manager.GetCodingPlanUsage(ctx, "main")
+		_, err := manager.GetCodingPlanUsage(ctx, id)
 		if err == nil || !strings.Contains(err.Error(), "重新授权") || !strings.Contains(err.Error(), "refresh_token_reused") || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("permanent failure = %v", err)
 		}
@@ -339,10 +388,10 @@ func TestRefreshFailures(t *testing.T) {
 		t.Fatalf("refreshes = %d, want no attempts after the failure", fake.refreshes.Load())
 	}
 	fake.lifetime = 24 * time.Hour
-	if err := authorize(t, manager, "main", true); err != nil {
+	if err := reauthorize(t, manager, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.GetCodingPlanUsage(ctx, "main"); err != nil {
+	if _, err := manager.GetCodingPlanUsage(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 }

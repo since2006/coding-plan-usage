@@ -47,6 +47,8 @@ type Config struct {
 }
 
 type Account struct {
+	// ID 只有页面上授权的 ChatGPT 账号才有，不来自配置文件。
+	ID              string `yaml:"-"`
 	Provider        string `yaml:"provider,omitempty"`
 	Name            string `yaml:"name"`
 	AccessKeyID     string `yaml:"access_key_id"`

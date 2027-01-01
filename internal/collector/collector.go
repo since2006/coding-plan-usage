@@ -38,8 +38,8 @@ type ZhipuUsageClient interface {
 // ChatGPTUsageClient owns its accounts: they are authorized on a web page while
 // the service is running, so the list is read again for every collection.
 type ChatGPTUsageClient interface {
-	AccountNames(ctx context.Context) ([]string, error)
-	GetCodingPlanUsage(ctx context.Context, name string) (model.Usage, error)
+	Accounts(ctx context.Context) ([]model.ChatGPTAccount, error)
+	GetCodingPlanUsage(ctx context.Context, id string) (model.Usage, error)
 }
 
 type Collector struct {
@@ -99,7 +99,7 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 	accounts := collector.accounts
 	var chatGPTFailure []model.AccountUsage
 	if collector.chatGPTClient != nil {
-		names, err := collector.chatGPTClient.AccountNames(ctx)
+		authorized, err := collector.chatGPTClient.Accounts(ctx)
 		if err != nil {
 			chatGPTFailure = []model.AccountUsage{{
 				Account:     "ChatGPT",
@@ -109,8 +109,8 @@ func (collector *Collector) Collect(ctx context.Context) []model.AccountUsage {
 			}}
 		}
 		accounts = slices.Clone(accounts)
-		for _, name := range names {
-			accounts = append(accounts, config.Account{Name: name, Provider: config.ProviderChatGPT})
+		for _, account := range authorized {
+			accounts = append(accounts, config.Account{ID: account.ID, Name: account.Name, Provider: config.ProviderChatGPT})
 		}
 	}
 	return append(collector.collectUsage(ctx, accounts), chatGPTFailure...)
@@ -131,6 +131,7 @@ func (collector *Collector) collectUsage(ctx context.Context, accounts []config.
 				defer func() { <-semaphore }()
 			case <-ctx.Done():
 				results[index] = model.AccountUsage{
+					ID:          account.ID,
 					Account:     account.Name,
 					Provider:    provider,
 					CollectedAt: collector.now(),
@@ -156,12 +157,13 @@ func (collector *Collector) collectUsage(ctx context.Context, accounts []config.
 					usage, err = collector.zhipuClient.GetCodingPlanUsage(ctx, account.APIKey)
 				}
 			case config.ProviderChatGPT:
-				usage, err = collector.chatGPTClient.GetCodingPlanUsage(ctx, account.Name)
+				usage, err = collector.chatGPTClient.GetCodingPlanUsage(ctx, account.ID)
 			default:
 				err = fmt.Errorf("不支持的账号平台 %q", provider)
 			}
 			if err != nil {
 				results[index] = model.AccountUsage{
+					ID:          account.ID,
 					Account:     account.Name,
 					Provider:    provider,
 					CollectedAt: collectedAt,
@@ -170,6 +172,7 @@ func (collector *Collector) collectUsage(ctx context.Context, accounts []config.
 				return
 			}
 			results[index] = model.AccountUsage{
+				ID:          account.ID,
 				Account:     account.Name,
 				Provider:    provider,
 				Status:      usage.Status,

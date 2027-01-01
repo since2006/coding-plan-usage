@@ -24,8 +24,9 @@ type ChatGPTTokens struct {
 	ExpiresAt    time.Time
 }
 
-// ChatGPTAccount is an authorized login, identified by its immutable name.
+// ChatGPTAccount is an authorized login. Its ID never changes, its name can.
 type ChatGPTAccount struct {
+	ID       string
 	Name     string
 	Identity ChatGPTIdentity
 	// ReauthReason is set once the stored tokens can no longer be refreshed.
@@ -37,6 +38,6 @@ type ChatGPTAuthorization struct {
 	State string
 	Name  string
 	URL   string
-	// Reauthorize is true when Name is an existing account.
-	Reauthorize bool
+	// AccountID is the account to authorize again, or empty for a new one.
+	AccountID string
 }

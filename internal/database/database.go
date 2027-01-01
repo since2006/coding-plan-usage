@@ -21,7 +21,7 @@ var migrations = []string{
 	`CREATE TABLE usage_samples (
 		sampled_at INTEGER NOT NULL, -- Unix 秒
 		provider   TEXT NOT NULL,
-		account    TEXT NOT NULL,
+		account    TEXT NOT NULL,    -- ChatGPT 账号的 id，或配置文件里的账号名称
 		level      TEXT NOT NULL,    -- session / weekly / monthly
 		percent    REAL NOT NULL,
 		reset_at   INTEGER,          -- Unix 秒
@@ -29,7 +29,8 @@ var migrations = []string{
 	) STRICT, WITHOUT ROWID;
 
 	CREATE TABLE chatgpt_accounts (
-		name                TEXT PRIMARY KEY,
+		id                  TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(8)))),
+		name                TEXT NOT NULL UNIQUE,
 		account_id          TEXT NOT NULL,
 		user_id             TEXT NOT NULL,
 		email               TEXT NOT NULL,

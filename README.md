@@ -123,14 +123,15 @@ OpenAI 没有公开的订阅用量接口，这里使用开源 Codex CLI 的登�
 - `chatgpt.proxy_url` 只对 ChatGPT 请求生效，支持 `http`、`https`、`socks5` 和 `socks5h`。两种 SOCKS5 写法效果相同，域名都由代理端解析。用户名或密码含特殊字符时需要 URL 编码，例如 `@` 写成 `%40`。代理不可用时查询直接失败，不会改为直连。
 - 授权得到的凭证可以使用该账号的 Codex，不是只读权限。凭证用 AES-256-GCM 加密后写入数据库，密钥只在 `config.yaml` 里；更换或丢失密钥后需要逐个重新授权。
 - 凭证会在到期前自动刷新。每次刷新都会作废旧的 refresh token，所以不要把数据库复制到另一台机器同时运行，也不要用旧备份覆盖。授权失效后，汇总里会提示重新授权。
-- 删除账号只清除本地凭证，历史用量会保留。
+- 账号可以随时在页面上改名，不影响授权和历史用量。
+- 删除账号会清除本地凭证；以后重新添加会当成新账号，历史用量重新开始记录。
 
 ### 历史用量
 
-每次定时轮询会把各账号、各周期的已用百分比写入 `usage_samples` 表，查询失败的账号不写入；手动查询和 `once` 不写入，以保证采样间隔均匀。5 个账号每 10 分钟采样一次，一年最多约 79 万行，目前不自动清理。服务运行时也可以直接查询，例如：
+每次定时轮询会把各账号、各周期的已用百分比写入 `usage_samples` 表，查询失败的账号不写入；手动查询和 `once` 不写入，以保证采样间隔均匀。5 个账号每 10 分钟采样一次，一年最多约 79 万行，目前不自动清理。`account` 列对火山和智谱账号是配置文件里的名称，对 ChatGPT 账号是 `chatgpt_accounts` 表里的 `id`。服务运行时也可以直接查询，例如：
 
 ```bash
-sqlite3 data/usage.db "SELECT datetime(sampled_at, 'unixepoch', 'localtime'), account, level, percent FROM usage_samples ORDER BY sampled_at DESC LIMIT 20"
+sqlite3 data/usage.db "SELECT datetime(sampled_at, 'unixepoch', 'localtime'), ifnull(name, account), level, percent FROM usage_samples LEFT JOIN chatgpt_accounts ON id = account ORDER BY sampled_at DESC LIMIT 20"
 ```
 
 数据库使用 WAL 模式，备份请用 `sqlite3 data/usage.db ".backup backup.db"`，不要直接复制文件。
