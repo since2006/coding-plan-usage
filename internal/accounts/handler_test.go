@@ -2,10 +2,12 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,35 @@ func TestHandlerListsExpiryAndInvoices(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Log(body)
+	}
+}
+
+func TestHandlerSavesPlatformIDs(t *testing.T) {
+	for _, problem := range []error{nil, errors.New("database is locked")} {
+		store := &fakeStore{problem: problem}
+		handler, err := NewHandler(Options{
+			Query: func(context.Context) ([]model.AccountDetail, error) {
+				return []model.AccountDetail{
+					{ID: "id-1", Account: "volc", Invoice: &model.Invoice{PlatformID: "2100000001"}},
+					{ID: "id-2", Account: "zhipu", Invoice: &model.Invoice{}},
+					{ID: "id-4", Account: "failed", InvoiceError: "denied"},
+				}, nil
+			},
+			Store:  store,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler.passwordHash = testPasswordHash
+		request := httptest.NewRequest(http.MethodGet, Path, nil)
+		request.SetBasicAuth("admin", "test-password")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		// 保存失败不影响页面。
+		if response.Code != http.StatusOK || !slices.Equal(store.calls, []string{"platform id-1 2100000001"}) {
+			t.Errorf("status = %d, calls = %q", response.Code, store.calls)
+		}
 	}
 }
 

@@ -20,7 +20,7 @@ func TestClientGetsInvoiceBalance(t *testing.T) {
 		if got := request.Header.Get("Authorization"); !strings.Contains(got, "/cn-north-1/bill_volcano_engine/request") {
 			t.Errorf("Authorization scope = %q", got)
 		}
-		fmt.Fprint(writer, `{"ResponseMetadata":{},"Result":{"InvoiceAccount":{"AvailableAmount":"299.8","IssueAmount":"499.8","FreezeAmount":"0","InProgressApplication":true}}}`)
+		fmt.Fprint(writer, `{"ResponseMetadata":{},"Result":{"InvoiceAccount":{"AccountID":2100000001,"AvailableAmount":"299.8","IssueAmount":"499.8","FreezeAmount":"0","InProgressApplication":true}}}`)
 	}))
 	defer server.Close()
 
@@ -28,8 +28,21 @@ func TestClientGetsInvoiceBalance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetInvoice() error = %v", err)
 	}
-	if want := (model.Invoice{AvailableCents: 29980, IssuedCents: 49980, InProgress: true}); *invoice != want {
+	if want := (model.Invoice{AvailableCents: 29980, IssuedCents: 49980, InProgress: true, PlatformID: "2100000001"}); *invoice != want {
 		t.Fatalf("invoice = %+v, want %+v", *invoice, want)
+	}
+}
+
+func TestClientGetInvoiceAcceptsAnyAccountID(t *testing.T) {
+	for field, want := range map[string]string{`"AccountID":"2100000001",`: "2100000001", `"AccountID":null,`: "", "": ""} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(writer, `{"Result":{"InvoiceAccount":{`+field+`"AvailableAmount":"1","IssueAmount":"0","FreezeAmount":"0"}}}`)
+		}))
+		invoice, err := NewClient(WithEndpoint(server.URL+"/")).GetInvoice(context.Background(), "AK", "SK")
+		server.Close()
+		if err != nil || invoice.PlatformID != want || invoice.AvailableCents != 100 {
+			t.Errorf("%s: invoice = %+v, %v", field, invoice, err)
+		}
 	}
 }
 

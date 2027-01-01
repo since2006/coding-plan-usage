@@ -111,6 +111,7 @@ GET/POST /accounts/manage
 
 - 火山账号填写 Access Key ID 和 Secret Access Key，智谱账号填写 Coding Plan API Key，ChatGPT 账号通过授权添加。保存后会立即查询一次用量，密钥填错时马上能看到。
 - 凭证用 AES-256-GCM 加密后写入数据库，密钥是 `config.yaml` 里的 `database.encryption_key`；更换或丢失密钥后需要重新添加所有账号，应与数据库分开备份。页面不会显示已保存的密钥，只能重新填写。
+- 平台下方会显示火山的账号 ID 或 ChatGPT 的邮箱，方便核对。火山的账号 ID 在打开 `/accounts` 时随开票金额一起查到并保存，更换密钥后要重新打开一次；没有费用中心查询权限的密钥查不到。
 - 历史用量和预警去重按账号的固定 ID 关联，改名不影响已有记录。删除账号会清除凭证；以后重新添加会当成新账号，历史用量重新开始记录。
 
 ### ChatGPT 账号

@@ -22,7 +22,7 @@ type fakeStore struct {
 }
 
 var storedAccounts = []model.Account{
-	{ID: "id-1", Provider: model.ProviderVolcengine, Name: "<main>", Credentials: model.Credentials{AccessKeyID: "stored-ak", SecretAccessKey: "stored-sk"}},
+	{ID: "id-1", Provider: model.ProviderVolcengine, Name: "<main>", PlatformID: "2100000001", Credentials: model.Credentials{AccessKeyID: "stored-ak", SecretAccessKey: "stored-sk"}},
 	{ID: "id-2", Provider: model.ProviderZhipu, Name: "zhipu", Credentials: model.Credentials{APIKey: "stored-key"}},
 	{ID: "id-3", Provider: model.ProviderChatGPT, Name: "gpt", ReauthReason: "refresh_token_expired", Credentials: model.Credentials{ChatGPT: model.ChatGPTLogin{Email: "a@example.com", AccessToken: "stored-access", RefreshToken: "stored-refresh"}}},
 }
@@ -56,6 +56,10 @@ func (fake *fakeStore) RenameAccount(_ context.Context, id, name string) error {
 
 func (fake *fakeStore) SaveCredentials(_ context.Context, id string, credentials model.Credentials) error {
 	return fake.record("save", id, credentials.AccessKeyID, credentials.SecretAccessKey, credentials.APIKey)
+}
+
+func (fake *fakeStore) SavePlatformID(_ context.Context, id, platformID string) error {
+	return fake.record("platform", id, platformID)
 }
 
 func (fake *fakeStore) DeleteAccount(_ context.Context, id string) error {
@@ -125,7 +129,7 @@ func manage(t *testing.T, store *fakeStore, pending bool, query string, form url
 
 func TestManagePages(t *testing.T) {
 	for query, want := range map[string][]string{
-		"":                {"&lt;main&gt;", "火山", "智谱", "ChatGPT", "a@example.com", "需要重新授权", "refresh_token_expired", "?edit=id-1", "?delete=id-2", "?add=chatgpt"},
+		"":                {"&lt;main&gt;", "火山", "智谱", "ChatGPT", "账号 ID 2100000001", "a@example.com", "需要重新授权", "refresh_token_expired", "?edit=id-1", "?delete=id-2", "?add=chatgpt"},
 		"?add=volcengine": {`name="access_key_id" required`, `name="secret_access_key" required`, `value="add"`},
 		"?add=zhipu":      {`name="api_key" required`, `value="add"`},
 		"?add=chatgpt":    {`value="authorize"`},
@@ -140,8 +144,8 @@ func TestManagePages(t *testing.T) {
 			}
 		}
 	}
-	if _, body := manage(t, &fakeStore{}, false, "", nil); strings.Count(body, `value="reauthorize"`) != 1 {
-		t.Error("only ChatGPT accounts can be authorized again")
+	if _, body := manage(t, &fakeStore{}, false, "", nil); strings.Count(body, `value="reauthorize"`) != 1 || strings.Count(body, "账号 ID") != 1 {
+		t.Error("only ChatGPT accounts can be authorized again and only known IDs are shown")
 	}
 	for _, query := range []string{"?edit=gone", "?delete=gone", "?state=expired"} {
 		if response, _ := manage(t, &fakeStore{}, false, query, nil); response.Code != http.StatusBadRequest {

@@ -28,6 +28,8 @@ type Account struct {
 	Provider string
 	Name     string
 	Credentials
+	// PlatformID 是火山的账号 ID，打开“到期与开票”页面时查到后保存。
+	PlatformID string
 	// ReauthReason is set once the ChatGPT tokens can no longer be refreshed.
 	ReauthReason string
 }

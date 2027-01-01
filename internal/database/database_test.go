@@ -154,6 +154,19 @@ func TestAccountsAreStoredEncryptedInOrder(t *testing.T) {
 	if got, err := database.Account(ctx, want[2].ID); err != nil || got.ReauthReason != "expired" {
 		t.Fatalf("account = %+v, %v", got, err)
 	}
+	if err := database.SavePlatformID(ctx, want[0].ID, "2100000001"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := database.Account(ctx, want[0].ID); err != nil || got.PlatformID != "2100000001" {
+		t.Fatalf("account = %+v, %v", got, err)
+	}
+	// 换了密钥就可能是另一个账号，旧的 ID 不能留着。
+	if err := database.SaveCredentials(ctx, want[0].ID, want[0].Credentials); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := database.Account(ctx, want[0].ID); err != nil || got != want[0] {
+		t.Fatalf("account = %+v, %v, want %+v", got, err, want[0])
+	}
 	want[2].ChatGPT.RefreshToken = "plain-rotated"
 	if err := database.SaveCredentials(ctx, want[2].ID, want[2].Credentials); err != nil {
 		t.Fatal(err)
@@ -179,6 +192,32 @@ func TestAccountsAreStoredEncryptedInOrder(t *testing.T) {
 	other := open(t, path, bytes.Repeat([]byte{8}, 32))
 	if _, err := other.Accounts(ctx); err == nil || !strings.Contains(err.Error(), "encryption_key") {
 		t.Fatalf("wrong key error = %v", err)
+	}
+}
+
+func TestUpgradeKeepsAccountsAndHistory(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "usage.db")
+	current := migrations
+	t.Cleanup(func() { migrations = current })
+	migrations = current[:1]
+	old := open(t, path, testKey)
+	account := add(t, old, volcAccount)
+	sampledAt := time.Unix(1_800_000_000, 0)
+	if err := old.RecordUsage(ctx, sampledAt, []model.AccountUsage{{ID: account.ID, Periods: []model.Period{{Level: model.LevelWeekly, Percent: 40}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrations = current
+	upgraded := open(t, path, testKey)
+	if got, err := upgraded.Accounts(ctx); err != nil || !reflect.DeepEqual(got, []model.Account{account}) {
+		t.Fatalf("accounts = %+v, %v, want %+v", got, err, account)
+	}
+	if got, err := upgraded.UsageHistory(ctx, model.LevelWeekly, sampledAt); err != nil || len(got) != 1 || got[0].Samples[0].Percent != 40 {
+		t.Fatalf("history = %+v, %v", got, err)
 	}
 }
 

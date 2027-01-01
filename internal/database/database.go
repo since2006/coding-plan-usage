@@ -36,6 +36,7 @@ var migrations = []string{
 		reset_at   INTEGER,          -- Unix 秒
 		PRIMARY KEY (account_id, level, sampled_at)
 	) STRICT, WITHOUT ROWID;`,
+	`ALTER TABLE accounts ADD COLUMN platform_id TEXT NOT NULL DEFAULT ''`, // 平台上的账号 ID，只用于显示
 }
 
 type DB struct {

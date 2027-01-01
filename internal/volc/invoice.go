@@ -32,6 +32,7 @@ func (client *Client) GetInvoice(ctx context.Context, accessKeyID, secretAccessK
 	var envelope struct {
 		Result struct {
 			InvoiceAccount *struct {
+				AccountID             json.RawMessage
 				AvailableAmount       string `json:"AvailableAmount"`
 				IssueAmount           string `json:"IssueAmount"`
 				FreezeAmount          string `json:"FreezeAmount"`
@@ -47,6 +48,10 @@ func (client *Client) GetInvoice(ctx context.Context, accessKeyID, secretAccessK
 		return nil, errors.New("火山开票响应缺少 InvoiceAccount")
 	}
 	invoice := &model.Invoice{InProgress: account.InProgressApplication}
+	// 账号 ID 只用于显示，是数字还是字符串都接受，缺失时留空。
+	if id := strings.Trim(string(account.AccountID), `"`); id != "null" {
+		invoice.PlatformID = id
+	}
 	for _, amount := range []struct {
 		name   string
 		value  string

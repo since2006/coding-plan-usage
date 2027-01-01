@@ -53,12 +53,15 @@ type Invoice struct {
 	IssuedCents    int64
 	FrozenCents    int64
 	InProgress     bool
+	// PlatformID 是平台上的账号 ID，目前只有火山返回。
+	PlatformID string
 }
 
 // AccountDetail holds the slowly changing account data shown on the accounts
 // page. Plan and Invoice are looked up independently: either may be nil, with
 // the matching error set when its lookup failed.
 type AccountDetail struct {
+	ID       string
 	Account  string
 	Provider string
 

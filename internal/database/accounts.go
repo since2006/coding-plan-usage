@@ -19,7 +19,7 @@ const maxNameLength = 60
 
 var ErrAccountNotFound = errors.New("账号不存在，可能已经被删除")
 
-const selectAccounts = "SELECT id, provider, name, credentials, reauth_reason FROM accounts"
+const selectAccounts = "SELECT id, provider, name, credentials, reauth_reason, platform_id FROM accounts"
 
 // Accounts lists the accounts in the order they were added.
 func (database *DB) Accounts(ctx context.Context) ([]model.Account, error) {
@@ -49,7 +49,7 @@ func (database *DB) Account(ctx context.Context, id string) (model.Account, erro
 func (database *DB) scanAccount(scan func(...any) error) (model.Account, error) {
 	var account model.Account
 	var sealed []byte
-	err := scan(&account.ID, &account.Provider, &account.Name, &sealed, &account.ReauthReason)
+	err := scan(&account.ID, &account.Provider, &account.Name, &sealed, &account.ReauthReason, &account.PlatformID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Account{}, ErrAccountNotFound
 	}
@@ -106,19 +106,24 @@ func (database *DB) RenameAccount(ctx context.Context, id, name string) error {
 	return database.updateAccount(ctx, "UPDATE accounts SET name = ? WHERE id = ?", name, id)
 }
 
-// SaveCredentials replaces the credentials and clears the reauthorization mark.
+// SaveCredentials replaces the credentials and clears what was learned with the
+// old ones.
 func (database *DB) SaveCredentials(ctx context.Context, id string, credentials model.Credentials) error {
 	sealed, err := database.encrypt(credentials)
 	if err != nil {
 		return err
 	}
-	return database.updateAccount(ctx, "UPDATE accounts SET credentials = ?, reauth_reason = '' WHERE id = ?", sealed, id)
+	return database.updateAccount(ctx, "UPDATE accounts SET credentials = ?, reauth_reason = '', platform_id = '' WHERE id = ?", sealed, id)
 }
 
 // MarkReauth stops further refresh attempts until the account is authorized
 // again.
 func (database *DB) MarkReauth(ctx context.Context, id, reason string) error {
 	return database.updateAccount(ctx, "UPDATE accounts SET reauth_reason = ? WHERE id = ?", reason, id)
+}
+
+func (database *DB) SavePlatformID(ctx context.Context, id, platformID string) error {
+	return database.updateAccount(ctx, "UPDATE accounts SET platform_id = ? WHERE id = ?", platformID, id)
 }
 
 func (database *DB) DeleteAccount(ctx context.Context, id string) error {

@@ -19,7 +19,7 @@ func (collector *Collector) CollectDetails(ctx context.Context) ([]model.Account
 	}
 	details := make([]model.AccountDetail, len(accounts))
 	collector.forEach(accounts, func(index int, account model.Account) {
-		detail := model.AccountDetail{Account: account.Name, Provider: account.Provider}
+		detail := model.AccountDetail{ID: account.ID, Account: account.Name, Provider: account.Provider}
 		detail.Plan, detail.PlanError = collector.lookupPlan(ctx, account)
 		detail.Invoice, detail.InvoiceError = collector.lookupInvoice(ctx, account)
 		details[index] = detail

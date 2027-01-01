@@ -45,7 +45,7 @@ const manageTemplates = `{{define "manage-head"}}<!doctype html>
       {{- range .Accounts}}
         <tr>
           <td>{{.Name}}</td>
-          <td data-label="平台" class="wrap"><span>{{provider .Provider}}{{with .ChatGPT.Email}}<br><span class="muted">{{.}}</span>{{end}}</span></td>
+          <td data-label="平台" class="wrap"><span>{{provider .Provider}}{{with .ChatGPT.Email}}<br><span class="muted">{{.}}</span>{{end}}{{with .PlatformID}}<br><span class="muted">账号 ID {{.}}</span>{{end}}</span></td>
           {{- if .ReauthReason}}
           <td data-label="状态" class="wrap"><span><span class="warn">需要重新授权</span><br><span class="muted">{{.ReauthReason}}</span></span></td>
           {{- else}}
@@ -187,6 +187,7 @@ type Store interface {
 	AddAccount(ctx context.Context, account model.Account) (model.Account, error)
 	RenameAccount(ctx context.Context, id, name string) error
 	SaveCredentials(ctx context.Context, id string, credentials model.Credentials) error
+	SavePlatformID(ctx context.Context, id, platformID string) error
 	DeleteAccount(ctx context.Context, id string) error
 }
 

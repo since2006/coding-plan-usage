@@ -230,7 +230,7 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := details[0]; got.Account != "volc" || got.Provider != model.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
+	if got := details[0]; got.ID != "id-volc" || got.Account != "volc" || got.Provider != model.ProviderVolcengine || got.PlanError != "plan denied for ***" || got.Invoice == nil || got.Invoice.AvailableCents != 29980 {
 		t.Fatalf("volc detail = %+v", got)
 	}
 	if got := details[1]; got.Account != "zhipu" || got.Plan == nil || got.Invoice == nil || got.Invoice.AvailableCents != 141707 || got.InvoiceError != "" {
