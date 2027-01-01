@@ -250,6 +250,30 @@ func TestCollectDetailsQueriesPlanAndInvoiceIndependently(t *testing.T) {
 	}
 }
 
+func TestCheckAccountAddsPlatformID(t *testing.T) {
+	volcClient := &fakeUsageClient{plan: &model.Plan{Tier: "Pro"}}
+	zhipuClient := &fakeZhipuUsageClient{usage: &model.Usage{Status: "max"}, plan: &model.Plan{Tier: "Max", PlatformID: "zhipu-id"}}
+	collector := New(accountList{}, volcClient, WithZhipuClient(zhipuClient), WithChatGPTClient(fakeChatGPTClient{}))
+	for _, test := range []struct {
+		account model.Account
+		want    string
+	}{
+		{volcAccount("volc", "ak", "sk"), "volc-id"},
+		{zhipuAccount("zhipu", "key"), "zhipu-id"},
+		{model.Account{ID: "id-gpt", Provider: model.ProviderChatGPT, Name: "gpt"}, ""},
+		{volcAccount("bad", "bad-ak", "bad-sk"), ""},
+	} {
+		if got := collector.CheckAccount(context.Background(), test.account); got.PlatformID != test.want || got.Account != test.account.Name {
+			t.Errorf("%s: usage = %+v, want ID %q", test.account.Name, got, test.want)
+		}
+	}
+	// 没有开票权限时只是没有 ID，用量照常显示。
+	volcClient.invoiceErr = errors.New("denied")
+	if got := collector.CheckAccount(context.Background(), volcAccount("volc", "ak", "sk")); got.Error != "" || got.Status != "Running" || got.PlatformID != "" {
+		t.Errorf("usage = %+v", got)
+	}
+}
+
 func TestInvoicingCoversOnlySelectedAccounts(t *testing.T) {
 	collector := New(accountList{
 		volcAccount("ok", "ok-ak", ""),

@@ -123,6 +123,21 @@ func (collector *Collector) CollectAccount(ctx context.Context, account model.Ac
 	return result
 }
 
+// CheckAccount queries an account that was just saved, including its ID on the
+// platform. Scheduled queries do not need the ID, which costs another request.
+func (collector *Collector) CheckAccount(ctx context.Context, account model.Account) model.AccountUsage {
+	result := collector.CollectAccount(ctx, account)
+	if result.Error != "" {
+		return result
+	}
+	var invoice *model.Invoice
+	if account.Provider == model.ProviderVolcengine {
+		invoice, _ = collector.lookupInvoice(ctx, account)
+	}
+	result.PlatformID = platformID(result.Plan, invoice)
+	return result
+}
+
 func (collector *Collector) queryUsage(ctx context.Context, account model.Account) (model.Usage, error) {
 	switch {
 	case account.Provider == model.ProviderVolcengine && collector.volcClient != nil:

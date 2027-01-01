@@ -139,6 +139,9 @@ const manageTemplates = `{{define "manage-head"}}<!doctype html>
   <main>
     <nav aria-label="页面操作"><a href="/accounts/manage">返回管理账号</a></nav>
     <h1>{{.Account}} 已保存</h1>
+    {{- with .PlatformID}}
+    <div class="muted">账号 ID {{.}}</div>
+    {{- end}}
     {{- if .Error}}
     <p class="notice warn">账号已保存，但查询用量失败：{{.Error}}</p>
     {{- else}}
@@ -373,6 +376,7 @@ func (handler *Handler) showSaved(writer http.ResponseWriter, request *http.Requ
 	ctx, cancel := context.WithTimeout(request.Context(), checkTimeout)
 	defer cancel()
 	usage := handler.checkUsage(ctx, account)
+	handler.savePlatformID(request.Context(), account.ID, account.Name, usage.PlatformID)
 	handler.logger.Info("账号凭证已保存", "id", account.ID, "account", account.Name, "provider", account.Provider, "usage_error", usage.Error)
 	handler.render(writer, http.StatusOK, "manage-saved", usage)
 }

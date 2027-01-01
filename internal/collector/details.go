@@ -1,7 +1,6 @@
 package collector
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -23,16 +22,21 @@ func (collector *Collector) CollectDetails(ctx context.Context) ([]model.Account
 		detail := model.AccountDetail{ID: account.ID, Account: account.Name, Provider: account.Provider}
 		detail.Plan, detail.PlanError = collector.lookupPlan(ctx, account)
 		detail.Invoice, detail.InvoiceError = collector.lookupInvoice(ctx, account)
-		// 智谱随套餐返回账号 ID，火山随开票信息返回。
-		if detail.Plan != nil {
-			detail.PlatformID = detail.Plan.PlatformID
-		}
-		if detail.Invoice != nil {
-			detail.PlatformID = cmp.Or(detail.PlatformID, detail.Invoice.PlatformID)
-		}
+		detail.PlatformID = platformID(detail.Plan, detail.Invoice)
 		details[index] = detail
 	})
 	return details, nil
+}
+
+// platformID 取出账号 ID：智谱随套餐返回，火山随开票信息返回。
+func platformID(plan *model.Plan, invoice *model.Invoice) string {
+	switch {
+	case plan != nil && plan.PlatformID != "":
+		return plan.PlatformID
+	case invoice != nil:
+		return invoice.PlatformID
+	}
+	return ""
 }
 
 // billedAccounts leaves out ChatGPT, which exposes neither plans nor invoices.

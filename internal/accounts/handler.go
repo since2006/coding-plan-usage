@@ -106,7 +106,7 @@ type Options struct {
 	Invoicer Invoicer
 	Store    Store
 	ChatGPT  Authorizer
-	// CheckUsage 在保存账号后立即查询一次用量。
+	// CheckUsage 在保存账号后立即查询一次用量和平台上的账号 ID。
 	CheckUsage func(ctx context.Context, account model.Account) model.AccountUsage
 	Location   *time.Location
 	Logger     *slog.Logger
@@ -219,13 +219,19 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if detail.InvoiceError != "" {
 			handler.logger.Warn("可开票金额查询失败", "account", detail.Account, "error", detail.InvoiceError)
 		}
-		if detail.PlatformID != "" {
-			if err := handler.store.SavePlatformID(ctx, detail.ID, detail.PlatformID); err != nil {
-				handler.logger.Warn("保存平台账号 ID 失败", "account", detail.Account, "error", err)
-			}
-		}
+		handler.savePlatformID(ctx, detail.ID, detail.Account, detail.PlatformID)
 	}
 	handler.render(writer, http.StatusOK, "accounts", handler.buildPage(details))
+}
+
+// savePlatformID 只影响管理页的显示，失败时记录日志即可。
+func (handler *Handler) savePlatformID(ctx context.Context, id, account, platformID string) {
+	if platformID == "" {
+		return
+	}
+	if err := handler.store.SavePlatformID(ctx, id, platformID); err != nil {
+		handler.logger.Warn("保存平台账号 ID 失败", "account", account, "error", err)
+	}
 }
 
 func (handler *Handler) render(writer http.ResponseWriter, status int, name string, data any) {

@@ -100,6 +100,9 @@ type AccountUsage struct {
 	Plan *Plan
 	// PlanError explains a failed lookup. It never invalidates Periods.
 	PlanError string
+
+	// PlatformID 是平台上的账号 ID，只在保存账号后的那次查询里填写。
+	PlatformID string
 }
 
 // UsageSample is one recorded reading of a quota window. ResetAt is zero when

@@ -100,7 +100,7 @@ func manage(t *testing.T, store *fakeStore, pending bool, query string, form url
 			if account.SecretAccessKey == "wrong" {
 				return model.AccountUsage{Account: account.Name, Error: "SignatureDoesNotMatch"}
 			}
-			return model.AccountUsage{Account: account.Name, Periods: []model.Period{{Level: model.LevelWeekly, Percent: 42}}}
+			return model.AccountUsage{Account: account.Name, PlatformID: account.APIKey, Periods: []model.Period{{Level: model.LevelWeekly, Percent: 42}}}
 		},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -172,9 +172,9 @@ func TestManageActions(t *testing.T) {
 		location string // 为空时应显示保存结果
 	}{
 		"add volc":      {url.Values{"action": {"add"}, "provider": {"volcengine"}, "name": {"new"}, "access_key_id": {" ak "}, "secret_access_key": {"sk\n"}}, []string{"add volcengine new ak sk "}, ""},
-		"add zhipu":     {url.Values{"action": {"add"}, "provider": {"zhipu"}, "name": {"new"}, "api_key": {" key "}}, []string{"add zhipu new   key"}, ""},
+		"add zhipu":     {url.Values{"action": {"add"}, "provider": {"zhipu"}, "name": {"new"}, "api_key": {" key "}}, []string{"add zhipu new   key", "platform id-new key"}, ""},
 		"rename":        {url.Values{"action": {"edit"}, "id": {"id-1"}, "name": {"new"}}, []string{"rename id-1 new"}, ManagePath},
-		"change key":    {url.Values{"action": {"edit"}, "id": {"id-2"}, "name": {"zhipu"}, "api_key": {"key"}}, []string{"rename id-2 zhipu", "save id-2   key"}, ""},
+		"change key":    {url.Values{"action": {"edit"}, "id": {"id-2"}, "name": {"zhipu"}, "api_key": {"key"}}, []string{"rename id-2 zhipu", "save id-2   key", "platform id-2 key"}, ""},
 		"rename gpt":    {url.Values{"action": {"edit"}, "id": {"id-3"}, "name": {"new"}, "api_key": {"ignored"}}, []string{"rename id-3 new"}, ManagePath},
 		"delete":        {url.Values{"action": {"delete"}, "id": {"id-1"}}, []string{"delete id-1"}, ManagePath},
 		"authorize":     {url.Values{"action": {"authorize"}, "name": {"new"}}, []string{"authorize new"}, authorizing},

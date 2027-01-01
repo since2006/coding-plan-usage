@@ -373,7 +373,7 @@ func (runtime *applicationRuntime) newWeComBotServer() (*wecom.BotHandler, *http
 		Invoicer:   runtime.collector,
 		Store:      runtime.database,
 		ChatGPT:    runtime.chatGPT,
-		CheckUsage: runtime.collector.CollectAccount,
+		CheckUsage: runtime.collector.CheckAccount,
 		Location:   runtime.config.Location,
 		Logger:     runtime.logger,
 	})
